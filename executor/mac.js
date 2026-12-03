@@ -122,6 +122,12 @@ function run(argv) {
       const v = seguro(() => e.value(), null);
       return out({ valor: v == null ? null : String(v).slice(0, 300) });
     }
+    case "bounds": {
+      const p = proc(a.pid);
+      alFrente(p);
+      const w = p.windows[0];
+      return out({ pos: w.position(), tam: w.size(), titulo: seguro(() => w.name(), p.name()) });
+    }
     case "tecla": {
       const p = proc(a.pid);
       alFrente(p);
@@ -155,7 +161,11 @@ const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function traducirError(txt) {
   const t = String(txt || "");
-  if (/-1719|-25211|assistive|asistencia|not allowed|no está permitido|accessibility/i.test(t)) {
+  // Ojo: macOS usa -1719 tanto para "índice no válido" como para "sin permiso de asistencia": se mira el texto
+  if (/Invalid index|índice no válido|Can.t get|No se puede obtener|-1728/i.test(t) && !/assistive|asistencia/i.test(t)) {
+    return "Ese elemento ya no existe (la ventana ha cambiado). Vuelve a leer la ventana y usa los [ref] nuevos.";
+  }
+  if (/-25211|assistive|asistencia|not allowed|no está permitido|accessibility/i.test(t)) {
     return "DropRAG Desktop no tiene permiso de Accesibilidad. El usuario debe activarlo en Ajustes del Sistema › Privacidad y seguridad › Accesibilidad (marcar DropRAG Desktop o Electron) y volver a intentarlo. Díselo y para.";
   }
   if (/-1743|Apple ?Events|automation/i.test(t)) {
@@ -282,6 +292,24 @@ class EjecutorMac {
         if (i.password) throw new Error("BLOQUEADO POR SEGURIDAD: es un campo de contraseña. Las contraseñas las escribe el usuario.");
         const r = await this.jxa({ accion: "escribir", pid, ruta: i.ruta, texto: String(a.texto ?? ""), borrar: !!a.borrar });
         return { salida: `Escrito en [${a.ref}] «${i.nombre}».${r.valor != null ? ` Valor actual del campo: "${r.valor}".` : " Comprueba el resultado con leer_ventana."}` };
+      }
+      case "ver_pantalla": {
+        const pid = await this.asegurarObjetivo();
+        let estado = "granted";
+        try { estado = require("electron").systemPreferences.getMediaAccessStatus("screen"); } catch {}
+        if (estado !== "granted") {
+          try { require("electron").shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"); } catch {}
+          return { salida: "Falta el permiso de Grabación de pantalla para ver capturas. Se han abierto los Ajustes: el usuario debe activar DropRAG Desktop (o Electron) en Privacidad y seguridad › Grabación de pantalla y volver a abrir la app. Mientras tanto, sigue con leer_ventana." };
+        }
+        const b = await this.jxa({ accion: "bounds", pid });
+        const fichero = require("path").join(require("os").tmpdir(), `droprag-captura-${Date.now()}.jpg`);
+        const ejecutar = (cmd, args) => new Promise((ok, ko) => execFile(cmd, args, { timeout: 20000 }, (err) => (err ? ko(err) : ok())));
+        await ejecutar("screencapture", ["-x", "-t", "jpg", "-R", `${b.pos[0]},${b.pos[1]},${b.tam[0]},${b.tam[1]}`, fichero]);
+        await ejecutar("sips", ["-Z", "1600", fichero]).catch(() => {});
+        const fs = require("fs");
+        const imagen = "data:image/jpeg;base64," + fs.readFileSync(fichero).toString("base64");
+        fs.unlink(fichero, () => {});
+        return { salida: `Captura de «${b.titulo}» adjunta a continuación.`, imagen };
       }
       case "pulsar_tecla":
       case "desplazar": {

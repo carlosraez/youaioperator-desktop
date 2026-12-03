@@ -81,11 +81,19 @@ function mostrarIndicador(texto = "Trabajando…") {
 }
 function quitarIndicador() { indicador?.remove(); indicador = null; }
 
-function pintarMensaje(texto, clase) {
+function pintarMensaje(texto, clase, imagenes = []) {
   $("bienvenida")?.remove();
   const div = document.createElement("div");
   div.className = `msg ${clase}`;
-  if (clase.includes("usuario")) div.textContent = texto;
+  if (clase.includes("usuario")) {
+    if (imagenes.length) {
+      const fila = document.createElement("div");
+      fila.className = "imagenes";
+      for (const src of imagenes) { const img = document.createElement("img"); img.src = src; fila.appendChild(img); }
+      div.appendChild(fila);
+    }
+    div.appendChild(document.createTextNode(texto));
+  }
   else div.innerHTML = markdown(texto);
   $("log").appendChild(div);
   alFinal();
@@ -152,6 +160,11 @@ function confirmarAccion(detalle) {
   });
 }
 
+// Las lecturas ("Leyendo la ventana") no se apuntan en la lista: solo se ven en el indicador
+const RUIDO = /^(Leyendo la ventana|Mirando las ventanas abiertas|Leyendo la página|Leyendo la pestaña)/i;
+function pasoVisible(p) { RUIDO.test(p) ? mostrarIndicador(p) : pintarPaso(p); }
+let ultimaImagen = null; // captura de ver_pantalla que hay que enseñar al modelo
+
 async function ejecutarHerramienta(nombre, a) {
   if (nombre === "confirmar_con_usuario") {
     if (siATodo) return "sí (el usuario ya dio permiso para toda la tarea)";
@@ -171,14 +184,21 @@ async function ejecutarHerramienta(nombre, a) {
     return `Esperados ${s} segundos.`;
   }
   let r = await api.accion(nombre, a, { confirmado: siATodo });
-  (r.pasos || []).forEach(pintarPaso);
+  (r.pasos || []).forEach(pasoVisible);
+  ultimaImagen = r.imagen || null;
+  // Si macOS ha denegado el permiso de verdad, se ofrece el botón para activarlo
+  if (CFG.plataforma === "darwin" && /Accesibilidad/.test(String(r.salida || ""))) {
+    const p = await api.permisos(false);
+    if (!p.accesibilidad) avisoAccesibilidad(p.app);
+  }
   if (r.confirmar) {
     let ok = aprobacionPrevia;
     aprobacionPrevia = false;
     if (!ok) ok = await confirmarAccion(r.confirmar);
     if (!ok) return "El usuario NO ha permitido esta acción. No la repitas; pregunta qué prefiere o continúa con otra cosa.";
     r = await api.accion(nombre, a, { confirmado: true });
-    (r.pasos || []).forEach(pintarPaso);
+    (r.pasos || []).forEach(pasoVisible);
+    ultimaImagen = r.imagen || null;
   } else if (nombre !== "leer_ventana" && nombre !== "listar_ventanas") {
     aprobacionPrevia = false;
   }
@@ -201,9 +221,79 @@ function compactarHistorial() {
     }
   });
   historial = historial.filter((i) => i.type !== "reasoning" || ultimoLoteSalida.has(i));
+  // 💶 Las imágenes solo viajan con el último mensaje del usuario; las anteriores quedan como nota
+  const delUsuario = historial.filter((i) => i.role === "user" && Array.isArray(i.content));
+  delUsuario.slice(0, -1).forEach((m) => {
+    const n = m.content.filter((c) => c.type === "input_image").length;
+    if (!n) return;
+    const texto = m.content.filter((c) => c.type === "input_text").map((c) => c.text).join("\n");
+    m.content = `${texto}\n[El usuario adjuntó ${n} ${n === 1 ? "imagen" : "imágenes"} en este mensaje; ya las viste antes.]`;
+  });
 }
 
-async function hacerTarea(tarea) {
+// ── IMÁGENES ADJUNTAS (capturas para que el agente entienda qué se quiere) ──
+const MAX_IMAGENES = 5;
+let adjuntos = []; // data URLs JPEG ya reducidas
+
+function reducirImagen(fichero) {
+  return new Promise((ok, ko) => {
+    const lector = new FileReader();
+    lector.onerror = () => ko(new Error("No se pudo leer la imagen"));
+    lector.onload = () => {
+      const img = new Image();
+      img.onerror = () => ko(new Error("Formato de imagen no válido"));
+      img.onload = () => {
+        const max = 1600;
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width * k);
+        c.height = Math.round(img.height * k);
+        const ctx = c.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        ok(c.toDataURL("image/jpeg", 0.85));
+      };
+      img.src = lector.result;
+    };
+    lector.readAsDataURL(fichero);
+  });
+}
+
+async function anadirImagenes(ficheros) {
+  for (const f of ficheros) {
+    if (!f.type.startsWith("image/")) continue;
+    if (adjuntos.length >= MAX_IMAGENES) { pintarMensaje(`Puedes adjuntar hasta ${MAX_IMAGENES} imágenes por mensaje.`, "agente"); break; }
+    try { adjuntos.push(await reducirImagen(f)); } catch (e) { pintarMensaje(e.message, "agente error"); }
+  }
+  pintarAdjuntos();
+}
+
+function pintarAdjuntos() {
+  const caja = $("adjuntos");
+  caja.innerHTML = "";
+  adjuntos.forEach((src, i) => {
+    const m = document.createElement("div");
+    m.className = "miniatura";
+    m.innerHTML = '<img alt=""><button type="button" title="Quitar">×</button>';
+    m.querySelector("img").src = src;
+    m.querySelector("button").onclick = () => { adjuntos.splice(i, 1); pintarAdjuntos(); };
+    caja.appendChild(m);
+  });
+  caja.hidden = adjuntos.length === 0;
+}
+
+$("adjuntar").onclick = () => $("ficheroImagen").click();
+$("ficheroImagen").onchange = async (e) => { await anadirImagenes([...e.target.files]); e.target.value = ""; };
+$("entrada").addEventListener("paste", (e) => {
+  const imgs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (imgs.length) { e.preventDefault(); anadirImagenes(imgs); }
+});
+["dragenter", "dragover"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); if (!$("chat").hidden) $("composer").classList.add("arrastrando"); }));
+["dragleave", "drop"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); if (t === "drop" || !e.relatedTarget) $("composer").classList.remove("arrastrando"); }));
+document.addEventListener("drop", (e) => { if (!$("chat").hidden) anadirImagenes([...(e.dataTransfer?.files || [])]); });
+
+async function hacerTarea(tarea, imagenes = []) {
   parado = false;
   acciones = 0;
   proximoAviso = 30;
@@ -211,8 +301,13 @@ async function hacerTarea(tarea) {
   aprobacionPrevia = false;
   $("enviar").hidden = true;
   $("parar").hidden = false;
-  pintarMensaje(tarea, "usuario");
-  historial.push({ role: "user", content: tarea });
+  pintarMensaje(tarea, "usuario", imagenes);
+  historial.push({
+    role: "user",
+    content: imagenes.length
+      ? [{ type: "input_text", text: tarea || "Mira las imágenes adjuntas." }, ...imagenes.map((u) => ({ type: "input_image", image_url: u }))]
+      : tarea,
+  });
   mostrarIndicador("Pensando…");
   try {
     for (let paso = 0; paso < CFG.maxPasos; paso++) {
@@ -221,7 +316,7 @@ async function hacerTarea(tarea) {
       const r = await fetch(CFG.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
-        body: JSON.stringify({ input: historial, tarea, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows" }),
+        body: JSON.stringify({ input: historial, tarea, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
@@ -257,6 +352,17 @@ async function hacerTarea(tarea) {
         try { salida = await ejecutarHerramienta(ll.name, args); }
         catch (e) { salida = `Error: ${e?.message || e}`; pintarPaso(`⚠️ ${salida}`); }
         historial.push({ type: "function_call_output", call_id: ll.call_id, output: String(salida).slice(0, 20000) });
+        // ver_pantalla: la captura se enseña al modelo como imagen justo después
+        if (ultimaImagen) {
+          historial.push({
+            role: "user",
+            content: [
+              { type: "input_text", text: "(Captura de la ventana de trabajo que has pedido con ver_pantalla; no es un mensaje nuevo del usuario.)" },
+              { type: "input_image", image_url: ultimaImagen },
+            ],
+          });
+          ultimaImagen = null;
+        }
       }
       // Si se paró a mitad, se cierran las llamadas sin respuesta para que el historial siga siendo válido
       if (parado) {
@@ -270,11 +376,43 @@ async function hacerTarea(tarea) {
   } finally {
     quitarIndicador();
     cerrarGrupoPasos();
+    api.finTarea().catch(() => {});
     $("enviar").hidden = false;
     $("parar").hidden = true;
     $("entrada").focus();
   }
 }
+
+// ── PERMISO DE ACCESIBILIDAD (Mac): botón que abre directamente los Ajustes ──
+function avisoAccesibilidad(nombreApp = "DropRAG Desktop") {
+  if (document.querySelector(".aviso-permiso")) return;
+  const div = pintarMensaje(
+    `**Falta un permiso para que pueda usar tus programas.**\n` +
+    `1. Pulsa el botón de abajo: se abre *Ajustes del Sistema › Privacidad y seguridad › Accesibilidad*.\n` +
+    `2. Activa el interruptor de **${nombreApp}** (si no aparece, pulsa **+** y elígelo en Aplicaciones).\n` +
+    `3. Cierra y vuelve a abrir esta app.`,
+    "agente"
+  );
+  div.classList.add("aviso-permiso");
+  const b = document.createElement("button");
+  b.className = "principal boton-permiso";
+  b.textContent = "Abrir Ajustes de Accesibilidad";
+  b.onclick = () => api.abrirAccesibilidad();
+  div.appendChild(b);
+}
+
+// ── CHROME (extensión DropRAG Agente conectada a la app) ────────────────────
+let chromeConectado = false;
+function pintarChrome(v) {
+  chromeConectado = !!v;
+  $("estadoChrome").classList.toggle("on", chromeConectado);
+  $("estadoChrome").querySelector(".txt").textContent = chromeConectado ? "Chrome conectado" : "Chrome sin conectar";
+  $("estadoChrome").title = chromeConectado
+    ? "El agente puede trabajar en tus webs con la extensión DropRAG Agente."
+    : "Abre Chrome con la extensión DropRAG Agente y tu cuenta iniciada para que el agente trabaje también en webs.";
+}
+api.alCambiarNavegador(pintarChrome);
+api.navegadorEstado().then(pintarChrome).catch(() => {});
 
 // ── TAREAS GUARDADAS (memoria del agente) ───────────────────────────────────
 let tareas = [];
@@ -460,10 +598,13 @@ $("log").addEventListener("click", (e) => {
 $("parar").onclick = () => { parado = true; };
 $("enviar").onclick = () => {
   const t = $("entrada").value.trim();
-  if (!t) return;
+  if (!t && !adjuntos.length) return;
+  const imagenes = adjuntos;
+  adjuntos = [];
+  pintarAdjuntos();
   $("entrada").value = "";
   $("entrada").style.height = "auto";
-  hacerTarea(t);
+  hacerTarea(t, imagenes);
 };
 $("entrada").addEventListener("input", () => {
   const e = $("entrada"); e.style.height = "auto"; e.style.height = Math.min(e.scrollHeight, 180) + "px";
@@ -478,10 +619,8 @@ $("encima").onchange = () => api.encima($("encima").checked);
   ponerBienvenida();
   await mostrarVista();
   if (CFG.plataforma === "darwin") {
-    const p = await api.permisos();
-    if (!p.accesibilidad) {
-      pintarMensaje("Para que el agente pueda usar tus programas, activa **DropRAG Desktop** en *Ajustes del Sistema › Privacidad y seguridad › Accesibilidad* y vuelve a abrir la app.", "agente");
-    }
+    const p = await api.permisos(true);
+    if (!p.accesibilidad) avisoAccesibilidad(p.app);
   } else if (CFG.plataforma !== "win32") {
     pintarMensaje("Aviso: este ordenador no es Windows ni Mac. El control de programas solo funciona en Windows y Mac.", "agente");
   }

@@ -107,6 +107,43 @@ async function canjearToken(customToken) {
   return { idToken: d.idToken, refreshToken: d.refreshToken, caduca: Date.now() + Number(d.expiresIn) * 1000, email };
 }
 
+// ── Cuenta para el puente con Chrome: token vigente de la app y uid de un token ──
+function leerSesionFichero() {
+  try {
+    const buf = fs.readFileSync(ficheroSesion());
+    return JSON.parse(safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString("utf8"));
+  } catch { return null; }
+}
+async function tokenApp() {
+  const s = leerSesionFichero();
+  if (!s) throw new Error("Sin sesión");
+  if (Date.now() < s.caduca - 60000) return s.idToken;
+  const r = await fetch(`https://securetoken.googleapis.com/v1/token?key=${CFG.firebaseApiKey}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(s.refreshToken)}`,
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error("Sesión caducada");
+  guardarSesion({ ...s, idToken: d.id_token, refreshToken: d.refresh_token, caduca: Date.now() + Number(d.expires_in) * 1000 });
+  return d.id_token;
+}
+const cacheUid = new Map();
+async function uidDeToken(idToken) {
+  if (cacheUid.has(idToken)) return cacheUid.get(idToken);
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${CFG.firebaseApiKey}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idToken }),
+  });
+  const uid = r.ok ? (await r.json())?.users?.[0]?.localId || "" : "";
+  if (uid) { if (cacheUid.size > 50) cacheUid.clear(); cacheUid.set(idToken, uid); }
+  return uid;
+}
+
+ipcMain.handle("navegador:estado", () => acciones.navegadorConectado());
+ipcMain.handle("tarea:fin", () => { acciones.finTarea(); return true; });
+
 ipcMain.handle("login:navegador", () => {
   loginEnCurso?.cancelar();
   const estado = crypto.randomBytes(16).toString("hex");
@@ -169,10 +206,20 @@ ipcMain.handle("accion", (_e, nombre, args, opciones) => acciones.ejecutarAccion
 ipcMain.handle("encima", (_e, valor) => { win?.setAlwaysOnTop(!!valor); return !!valor; });
 
 // En Mac, controlar otros programas necesita el permiso de Accesibilidad: macOS lo pide aquí
-ipcMain.handle("permisos", () => {
+ipcMain.handle("permisos", (_e, preguntar = true) => {
   if (process.platform !== "darwin") return { accesibilidad: true };
-  return { accesibilidad: systemPreferences.isTrustedAccessibilityClient(true) };
+  return { accesibilidad: systemPreferences.isTrustedAccessibilityClient(!!preguntar), app: app.isPackaged ? "DropRAG Desktop" : "Electron" };
+});
+// Abre directamente Ajustes del Sistema › Privacidad y seguridad › Accesibilidad
+ipcMain.handle("abrir:accesibilidad", () => {
+  if (process.platform === "darwin") shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+  return true;
 });
 
-app.whenReady().then(crearVentana);
+app.whenReady().then(() => {
+  crearVentana();
+  // 🌐 Puente con la extensión de Chrome
+  const puente = acciones.iniciarPuente({ token: tokenApp, uid: uidDeToken });
+  puente.on("estado", (conectado) => win?.webContents.send("navegador:estado", conectado));
+});
 app.on("window-all-closed", () => { acciones.cerrar(); app.quit(); });

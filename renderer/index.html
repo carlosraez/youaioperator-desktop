@@ -18,6 +18,9 @@
       <span class="pill">Agente</span>
     </div>
     <div class="acciones">
+      <span id="estadoChrome" class="chip-chrome" title="Abre Chrome con la extensión DropRAG Agente y tu cuenta iniciada para que el agente trabaje también en webs.">
+        <i></i><span class="txt">Chrome sin conectar</span>
+      </span>
       <label class="interruptor" title="Mantener la ventana siempre visible">
         <input type="checkbox" id="encima" checked>
         <span class="pista"><span class="bola"></span></span>
@@ -67,6 +70,14 @@
         <span class="orbe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg></span>
         <h1>¿Qué hacemos hoy?</h1>
         <p class="sub">Dime la tarea y la hago en tus programas, paso a paso y comprobando cada resultado.</p>
+        <div class="capacidades">
+          <span><i class="punto verde"></i>Excel</span>
+          <span><i class="punto azul"></i>Word</span>
+          <span><i class="punto celeste"></i>Outlook y correo</span>
+          <span><i class="punto violeta"></i>Navegador</span>
+          <span><i class="punto ambar"></i>Carpetas y PDF</span>
+          <span><i class="punto rosa"></i>Tu programa de gestión</span>
+        </div>
         <div class="mis-tareas">
           <div class="mis-tareas-cab">
             <span>Tus tareas guardadas</span>
@@ -127,9 +138,14 @@
 
     <div id="composer">
       <div class="caja">
+        <div id="adjuntos" hidden></div>
         <textarea id="entrada" rows="1" placeholder="¿Qué quieres que haga en tu ordenador?"></textarea>
         <div class="barra">
-          <span class="ayuda">Enter para enviar · Shift+Enter, nueva línea</span>
+          <button id="adjuntar" class="icono" type="button" title="Adjuntar imágenes o capturas">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+          </button>
+          <input id="ficheroImagen" type="file" accept="image/*" multiple hidden>
+          <span class="ayuda">Enter para enviar · Pega o arrastra capturas</span>
           <button id="enviar" class="redondo" title="Enviar">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>

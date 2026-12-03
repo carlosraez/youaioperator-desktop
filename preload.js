@@ -8,7 +8,11 @@ contextBridge.exposeInMainWorld("droprag", {
   sesionBorrar: () => ipcRenderer.invoke("sesion:borrar"),
   accion: (nombre, args, opciones) => ipcRenderer.invoke("accion", nombre, args, opciones),
   encima: (valor) => ipcRenderer.invoke("encima", valor),
-  permisos: () => ipcRenderer.invoke("permisos"),
+  permisos: (preguntar = true) => ipcRenderer.invoke("permisos", preguntar),
+  abrirAccesibilidad: () => ipcRenderer.invoke("abrir:accesibilidad"),
   loginNavegador: () => ipcRenderer.invoke("login:navegador"),
+  navegadorEstado: () => ipcRenderer.invoke("navegador:estado"),
+  alCambiarNavegador: (cb) => ipcRenderer.on("navegador:estado", (_e, v) => cb(!!v)),
+  finTarea: () => ipcRenderer.invoke("tarea:fin"),
   loginCancelar: () => ipcRenderer.invoke("login:cancelar"),
 });

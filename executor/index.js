@@ -17,6 +17,21 @@ const PROGRAMA_PROHIBIDO = /(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mm
 let ejecutor = null;
 let ultima = { ventana: "", refs: new Map() };
 
+const { PuenteNavegador } = require("./puente-navegador");
+const { NOMBRES_ARCHIVOS, ejecutarArchivo } = require("./archivos");
+let puente = null;
+
+// Herramientas web_* del agente → acciones de la extensión de Chrome
+const WEB = new Set(["leer_pagina", "clic", "escribir", "pegar_tabla", "pulsar_tecla", "desplazar", "navegar", "nueva_pestana", "listar_pestanas", "cambiar_pestana"]);
+
+function iniciarPuente(cuenta) {
+  puente = new PuenteNavegador(cuenta);
+  puente.iniciar();
+  return puente;
+}
+function navegadorConectado() { return !!puente?.conectado; }
+function finTarea() { puente?.fin(); }
+
 function iniciar(propiaVentana) {
   if (process.platform === "win32") {
     ejecutor = new EjecutorWindows(propiaVentana);
@@ -78,9 +93,17 @@ const DESCRIPCION = {
   escribir: (a) => `Escribiendo en «${corto(ultima.refs.get(Number(a.ref))?.nombre || `[${a.ref}]`, 40)}»`,
   pulsar_tecla: (a) => `Pulsando ${a.tecla}`,
   desplazar: (a) => `Desplazando hacia ${a.direccion}`,
+  ver_pantalla: () => "Mirando la pantalla",
 };
 
 async function ejecutarAccion(nombre, a = {}, opciones = {}) {
+  // 🌐 Parte web: la hace la extensión de Chrome (con sus propios guardarraíles de pagos, contraseñas y envíos)
+  if (nombre.startsWith("web_") && WEB.has(nombre.slice(4))) {
+    if (!puente) return { pasos: [], salida: "El puente con Chrome no está activo." };
+    return puente.enviar(nombre.slice(4), a, { confirmado: !!opciones.confirmado });
+  }
+  // 📁 Archivos y carpetas: directo, en cualquier sistema
+  if (NOMBRES_ARCHIVOS.has(nombre)) return ejecutarArchivo(nombre, a, opciones);
   if (!DESCRIPCION[nombre]) return { pasos: [], salida: `Herramienta desconocida en el escritorio: ${nombre}` };
   if (!ejecutor) return noWindows();
 
@@ -94,7 +117,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     if (nombre === "leer_ventana") {
       ultima = { ventana: res.ventana || "", refs: new Map((res.refs || []).map((x) => [Number(x.ref), x])) };
     }
-    return { pasos, salida: String(res.salida || "Hecho.") };
+    return { pasos, salida: String(res.salida || "Hecho."), imagen: res.imagen };
   } catch (e) {
     const msg = String(e?.message || e);
     if (/^BLOQUEADO/.test(msg)) return { pasos: [`⛔ ${msg}`], salida: msg };
@@ -103,6 +126,6 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   }
 }
 
-function cerrar() { ejecutor?.cerrar(); }
+function cerrar() { ejecutor?.cerrar(); puente?.cerrar(); }
 
-module.exports = { iniciar, ejecutarAccion, cerrar, riesgo };
+module.exports = { iniciar, iniciarPuente, navegadorConectado, finTarea, ejecutarAccion, cerrar, riesgo };

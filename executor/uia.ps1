@@ -212,6 +212,17 @@ function Elemento($ref) {
 function Clic($ref, [bool]$doble) {
   $e = Elemento $ref
   $nombre = $e.Current.Name
+  # Primero "por dentro" (sin mover el ratón ni quitar el foco al usuario)
+  if (-not $doble) {
+    $p = $null
+    try {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); Start-Sleep -Milliseconds 700; return "Clic en [$ref] «$nombre»." + (Seguir-Foco) + " Comprueba el resultado con leer_ventana." }
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); Start-Sleep -Milliseconds 400; return "Marcado/desmarcado [$ref] «$nombre». Comprueba con leer_ventana." }
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); Start-Sleep -Milliseconds 400; return "Seleccionado [$ref] «$nombre». Comprueba con leer_ventana." }
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Expand(); Start-Sleep -Milliseconds 400; return "Desplegado [$ref] «$nombre». Léelo con leer_ventana." }
+    } catch {}
+  }
+  # Si el programa no lo admite, clic real con el ratón
   Activar (Objetivo)
   $r = $e.Current.BoundingRectangle
   if (-not $r.IsEmpty -and $r.Width -gt 0 -and -not $e.Current.IsOffscreen) {
@@ -247,6 +258,16 @@ function Pegar-Texto([string]$t) {
 function Escribir($ref, [string]$texto, [bool]$borrar) {
   $e = Elemento $ref
   if ($e.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: es un campo de contraseña. Las contraseñas las escribe el usuario." }
+  # Primero "por dentro": se fija el valor del campo sin teclado ni portapapeles
+  $vp = $null
+  try {
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and -not $vp.Current.IsReadOnly) {
+      $nuevo = if ($borrar) { $texto } else { [string]$vp.Current.Value + $texto }
+      $vp.SetValue($nuevo)
+      Start-Sleep -Milliseconds 200
+      if ([string]$vp.Current.Value -eq $nuevo) { return "Escrito en [$ref] «$($e.Current.Name)». Valor actual del campo: `"$(Valor-De $e)`"." }
+    }
+  } catch {}
   Activar (Objetivo)
   $r = $e.Current.BoundingRectangle
   if (-not $r.IsEmpty -and $r.Width -gt 0 -and -not $e.Current.IsOffscreen) {
@@ -312,6 +333,36 @@ function Desplazar([string]$dir, $ref) {
   return "Desplazado hacia $dir. Vuelve a leer la ventana."
 }
 
+# Captura de la ventana de trabajo (JPEG, máx. 1600 px) para que el agente la VEA
+function Ver-Pantalla {
+  $h = Objetivo
+  Activar $h
+  Start-Sleep -Milliseconds 250
+  $r = $AE::FromHandle($h).Current.BoundingRectangle
+  $w = [int]$r.Width; $al = [int]$r.Height
+  if ($w -lt 10 -or $al -lt 10) { throw "La ventana de trabajo no está visible." }
+  $bmp = New-Object System.Drawing.Bitmap $w, $al
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $bmp.Size)
+  $g.Dispose()
+  $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($w, $al))
+  if ($k -lt 1.0) {
+    $peq = New-Object System.Drawing.Bitmap ([int]($w * $k)), ([int]($al * $k))
+    $g2 = [System.Drawing.Graphics]::FromImage($peq)
+    $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
+    $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
+  }
+  $ms = New-Object System.IO.MemoryStream
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+  $par = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $par.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 80L
+  $bmp.Save($ms, $codec, $par)
+  $bmp.Dispose()
+  $b64 = [Convert]::ToBase64String($ms.ToArray())
+  return @{ salida = "Captura de «$(Nombre-Ventana $h)» adjunta a continuación."; imagen = "data:image/jpeg;base64,$b64" }
+}
+
 # ── Bucle principal ──────────────────────────────────────────────────────────
 Escribir-Respuesta @{ id = 0; ok = $true; salida = "listo" }
 while ($true) {
@@ -333,6 +384,7 @@ while ($true) {
       'pulsar_tecla'    { $res = @{ salida = (Pulsar-Tecla ([string]$a.tecla)) } }
       'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
+      'ver_pantalla'    { $res = Ver-Pantalla }
       default { throw "Acción desconocida: $($o.accion)" }
     }
     $res.id = $id; $res.ok = $true
