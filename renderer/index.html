@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://europe-west3-droprag-4cb81.cloudfunctions.net">
+  <title>DropRAG Desktop</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="fondo" aria-hidden="true"></div>
+
+  <header>
+    <div class="marca">
+      <span class="logo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg>
+      </span>
+      <span class="nombre">DropRAG</span>
+      <span class="pill">Agente</span>
+    </div>
+    <div class="acciones">
+      <label class="interruptor" title="Mantener la ventana siempre visible">
+        <input type="checkbox" id="encima" checked>
+        <span class="pista"><span class="bola"></span></span>
+        <span class="texto">Fijar</span>
+      </label>
+      <button id="nueva" class="icono" title="Nueva tarea" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+      </button>
+      <button id="salir" class="icono" title="Cerrar sesión" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ── LOGIN ── -->
+  <section id="login" hidden>
+    <div class="login-caja">
+      <span class="orbe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg></span>
+      <h1>Tu agente en el ordenador</h1>
+      <p class="sub">Entra con tu cuenta de DropRAG. El agente hará tus tareas en Excel, Word, el correo o tu programa de gestión.</p>
+      <button id="google" class="google" type="button">
+        <svg class="g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.3-.4-3.5z"/></svg>
+        <span>Continuar con Google</span>
+      </button>
+      <div id="esperandoNavegador" class="esperando" hidden>
+        <span class="puntos"><i></i><i></i><i></i></span>
+        <span>Termina de entrar en tu navegador…</span>
+        <button id="cancelarNavegador" type="button" class="enlace">Cancelar</button>
+      </div>
+      <div class="separador"><span>o con tu correo</span></div>
+      <form id="formLogin" class="tras-separador">
+        <input id="email" type="email" placeholder="Correo" autocomplete="username" required>
+        <input id="password" type="password" placeholder="Contraseña" autocomplete="current-password" required>
+        <button id="entrar" type="submit" class="principal">Entrar</button>
+        <p id="errorLogin" class="error" hidden></p>
+      </form>
+      <p class="pie">🇪🇺 IA ejecutada en Europa · Te pide permiso antes de enviar o borrar</p>
+    </div>
+  </section>
+
+  <!-- ── CHAT ── -->
+  <section id="chat" hidden>
+    <div id="log"></div>
+
+    <template id="tplBienvenida">
+      <div id="bienvenida">
+        <span class="orbe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg></span>
+        <h1>¿Qué hacemos hoy?</h1>
+        <p class="sub">Dime la tarea y la hago en tus programas, paso a paso y comprobando cada resultado.</p>
+        <div class="mis-tareas">
+          <div class="mis-tareas-cab">
+            <span>Tus tareas guardadas</span>
+            <button type="button" class="enlace" data-crear-tarea>+ Crear tarea</button>
+          </div>
+          <div class="lista-tareas"><p class="vacia">Cuando el agente termine un encargo, pulsa «Guardar como tarea» y la próxima vez bastará con pedírsela por su nombre.</p></div>
+        </div>
+        <p class="sugerencias-titulo">O prueba con:</p>
+        <div class="sugerencias">
+          <button class="sugerencia" data-sugerencia="Abre Excel, crea una tabla con los meses del año en la columna A y guárdala en el Escritorio como meses.xlsx">
+            <span class="ico verde"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg></span>
+            <span><b>Prepara una hoja de Excel</b><small>Crea, rellena y guarda</small></span>
+          </button>
+          <button class="sugerencia" data-sugerencia="Abre Word y redacta un oficio breve para convocar una reunión el próximo lunes a las 10:00. Guárdalo en el Escritorio.">
+            <span class="ico azul"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
+            <span><b>Redacta un documento</b><small>Escrito, oficio o informe en Word</small></span>
+          </button>
+          <button class="sugerencia" data-sugerencia="Mira qué ventanas tengo abiertas y dime en qué estoy trabajando.">
+            <span class="ico violeta"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg></span>
+            <span><b>Revisa mi escritorio</b><small>Qué programas tengo abiertos</small></span>
+          </button>
+          <button class="sugerencia" data-sugerencia="Busca en internet el último BOE sobre ayudas a la digitalización de ayuntamientos y resúmemelo en un documento de texto.">
+            <span class="ico ambar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
+            <span><b>Busca y pásalo a limpio</b><small>Investiga y guarda el resultado</small></span>
+          </button>
+        </div>
+      </div>
+    </template>
+
+    <div id="editorTarea" hidden>
+      <div class="pregunta-cab editor-cab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+        <span id="editorTitulo">Guardar como tarea</span>
+      </div>
+      <input id="tareaNombre" placeholder="Nombre de la tarea (p. ej. Contabilizar facturas del mes)" maxlength="80">
+      <textarea id="tareaInstrucciones" rows="9" placeholder="Explícale la tarea como a un empleado nuevo: qué programa, qué carpeta, qué pasos y cómo comprobar que ha salido bien. Lo que cambia cada vez, entre corchetes: [mes]."></textarea>
+      <p id="tareaError" class="error" hidden></p>
+      <div class="botones">
+        <button id="tareaGuardar" class="principal">Guardar tarea</button>
+        <button id="tareaCancelar" class="sec">Cancelar</button>
+        <button id="tareaBorrar" class="sec peligro-texto" hidden>Borrar</button>
+      </div>
+    </div>
+
+    <div id="pregunta" hidden>
+      <div class="pregunta-cab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>
+        <span>El agente necesita tu respuesta</span>
+      </div>
+      <p id="preguntaTexto"></p>
+      <input id="preguntaInput" placeholder="Escribe tu respuesta (opcional)">
+      <div class="botones">
+        <button id="preguntaSi" class="principal">Sí, adelante</button>
+        <button id="preguntaNo" class="sec">No</button>
+        <button id="preguntaResponder" class="sec">Responder</button>
+      </div>
+    </div>
+
+    <div id="composer">
+      <div class="caja">
+        <textarea id="entrada" rows="1" placeholder="¿Qué quieres que haga en tu ordenador?"></textarea>
+        <div class="barra">
+          <span class="ayuda">Enter para enviar · Shift+Enter, nueva línea</span>
+          <button id="enviar" class="redondo" title="Enviar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+          <button id="parar" class="redondo peligro" title="Parar" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+{
+  "name": "droprag-desktop",
+  "productName": "DropRAG Desktop",
+  "version": "0.1.0",
+  "description": "Agente de DropRAG que hace tareas en los programas del ordenador",
+  "author": "Generationstar S.L.",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check main.js && node --check preload.js && node --check executor/index.js && node --check executor/windows.js && node --check executor/mac.js && node --check renderer/app.js",
+    "dist:win": "electron-builder --win nsis zip --x64",
+    "dist:mac": "electron-builder --mac dmg zip --arm64 --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "ai.droprag.desktop",
+    "productName": "DropRAG Desktop",
+    "files": [
+      "main.js",
+      "preload.js",
+      "config.js",
+      "executor/**",
+      "renderer/**"
+    ],
+    "asarUnpack": [
+      "executor/uia.ps1"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "DropRAG Desktop"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "DropRAG Desktop controla los programas que le pidas para hacer tus tareas."
+      }
+    },
+    "dmg": {
+      "title": "DropRAG Desktop"
+    },
+    "artifactName": "DropRAG-Desktop-${os}-${arch}.${ext}"
+  }
+}

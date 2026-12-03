@@ -1,0 +1,317 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// DropRAG Desktop — ejecutor de Mac (Accesibilidad de macOS vía System Events / JXA)
+// Mismo contrato que el de Windows: enviar(accion, args) → { salida, refs?, ventana? }
+// Necesita el permiso de Accesibilidad (Ajustes del Sistema › Privacidad y seguridad › Accesibilidad).
+// ═══════════════════════════════════════════════════════════════════════════
+const { execFile } = require("child_process");
+
+// Script JXA: recibe un JSON con la orden y devuelve un JSON
+const SCRIPT = String.raw`
+function run(argv) {
+  const a = JSON.parse(argv[0]);
+  const se = Application("System Events");
+  const out = (o) => JSON.stringify(o);
+  const seguro = (f, defecto) => { try { const r = f(); return r == null ? defecto : r; } catch (e) { return defecto; } };
+  const proc = (pid) => {
+    const ps = se.processes.whose({ unixId: pid });
+    if (!ps.length) throw new Error("ESE_PROGRAMA_YA_NO_ESTA");
+    return ps[0];
+  };
+  const alFrente = (p) => { p.frontmost = true; delay(0.2); };
+  const porRuta = (w, ruta) => { let e = w; for (const i of ruta) e = e.uiElements[i]; return e; };
+  const pegar = (t) => {
+    const app = Application.currentApplication();
+    app.includeStandardAdditions = true;
+    app.setTheClipboardTo(t);
+    delay(0.1);
+    se.keystroke("v", { using: "command down" });
+    delay(0.25);
+  };
+
+  switch (a.accion) {
+    case "frontal": {
+      const p = se.processes.whose({ frontmost: true })[0];
+      return out({ pid: p.unixId(), nombre: p.name(), titulo: seguro(() => p.windows[0].name(), "") });
+    }
+    case "listar": {
+      const ps = se.processes.whose({ backgroundOnly: false });
+      const pids = ps.unixId(), nombres = ps.name();
+      const res = [];
+      for (let i = 0; i < pids.length; i++) {
+        if (pids[i] === a.propio) continue;
+        const titulos = seguro(() => ps[i].windows.name(), []);
+        titulos.forEach((t, wi) => res.push({ pid: pids[i], wi, titulo: t || "(sin título)", proceso: nombres[i] }));
+      }
+      return out({ ventanas: res });
+    }
+    case "activar": {
+      const p = proc(a.pid);
+      alFrente(p);
+      seguro(() => p.windows[a.wi || 0].actions.byName("AXRaise").perform(), null);
+      delay(0.2);
+      return out({ titulo: seguro(() => p.windows[0].name(), p.name()) });
+    }
+    case "leer": {
+      const p = proc(a.pid);
+      if (!p.windows.length) throw new Error("SIN_VENTANAS");
+      const w = p.windows[0];
+      const INTER = ["AXButton", "AXTextField", "AXTextArea", "AXSecureTextField", "AXComboBox", "AXPopUpButton", "AXCheckBox",
+        "AXRadioButton", "AXMenuButton", "AXMenuItem", "AXLink", "AXCell", "AXRow", "AXTab", "AXSlider", "AXIncrementor", "AXSearchField"];
+      const HOJAS = ["AXStaticText", "AXButton", "AXTextField", "AXSecureTextField", "AXTextArea", "AXPopUpButton", "AXCheckBox", "AXRadioButton"];
+      const items = [];
+      let visitados = 0;
+      const recorrer = (el, ruta, prof) => {
+        if (prof > 14 || items.length > 320 || visitados > 2000) return;
+        const hijos = el.uiElements;
+        const roles = seguro(() => hijos.role(), []);
+        if (!roles.length) return;
+        visitados += roles.length;
+        const vacio = roles.map(() => null);
+        const nombres = seguro(() => hijos.name(), vacio);
+        const descr = seguro(() => hijos.description(), vacio);
+        const valores = seguro(() => hijos.value(), vacio);
+        const subroles = seguro(() => hijos.subrole(), vacio);
+        const activos = seguro(() => hijos.enabled(), roles.map(() => true));
+        for (let i = 0; i < roles.length; i++) {
+          const r = roles[i], rr = ruta.concat(i);
+          const nombre = String(nombres[i] || descr[i] || "").replace(/\s+/g, " ").trim().slice(0, 120);
+          const v = valores[i];
+          const texto = typeof v === "string" || typeof v === "number" ? String(v) : "";
+          const password = r === "AXSecureTextField" || subroles[i] === "AXSecureTextField";
+          if (INTER.indexOf(r) >= 0 && activos[i] !== false) {
+            const max = r === "AXTextArea" ? 6000 : 300;
+            items.push({ ruta: rr, rol: r, nombre, valor: password ? "" : texto.slice(0, max), password });
+          } else if ((r === "AXStaticText" || r === "AXHeading") && (texto || nombre)) {
+            items.push({ ruta: null, rol: r, nombre: (texto || nombre).replace(/\s+/g, " ").trim().slice(0, 300) });
+          }
+          if (HOJAS.indexOf(r) < 0) recorrer(hijos[i], rr, prof + 1);
+        }
+      };
+      recorrer(w, [], 0);
+      return out({ titulo: seguro(() => w.name(), ""), proceso: p.name(), items });
+    }
+    case "clic": {
+      const p = proc(a.pid);
+      alFrente(p);
+      const e = porRuta(p.windows[0], a.ruta);
+      let hecho = false;
+      if (a.doble) hecho = seguro(() => { e.actions.byName("AXOpen").perform(); return true; }, false);
+      else hecho = seguro(() => { e.actions.byName("AXPress").perform(); return true; }, false);
+      if (!hecho) {
+        const pos = e.position(), tam = e.size();
+        const x = pos[0] + tam[0] / 2, y = pos[1] + tam[1] / 2;
+        se.click({ at: [x, y] });
+        if (a.doble) { delay(0.05); se.click({ at: [x, y] }); }
+      }
+      delay(0.6);
+      return out({ nombre: seguro(() => e.name(), "") });
+    }
+    case "escribir": {
+      const p = proc(a.pid);
+      alFrente(p);
+      const e = porRuta(p.windows[0], a.ruta);
+      seguro(() => { e.focused = true; return true; }, false);
+      delay(0.15);
+      let hecho = false;
+      if (a.borrar) hecho = seguro(() => { e.value = a.texto; return true; }, false);
+      if (!hecho) {
+        if (a.borrar) { se.keystroke("a", { using: "command down" }); delay(0.08); se.keyCode(51); delay(0.08); }
+        pegar(a.texto);
+      }
+      delay(0.2);
+      const v = seguro(() => e.value(), null);
+      return out({ valor: v == null ? null : String(v).slice(0, 300) });
+    }
+    case "tecla": {
+      const p = proc(a.pid);
+      alFrente(p);
+      const op = a.mods && a.mods.length ? { using: a.mods } : {};
+      if (a.codigo != null) se.keyCode(a.codigo, op);
+      else se.keystroke(a.caracter, op);
+      delay(0.4);
+      return out({});
+    }
+  }
+  throw new Error("Acción desconocida: " + a.accion);
+}`;
+
+const CODIGOS = {
+  enter: 36, intro: 36, return: 36, tab: 48, escape: 53, esc: 53, backspace: 51, retroceso: 51, delete: 117, supr: 117,
+  arrowleft: 123, left: 123, izquierda: 123, arrowright: 124, right: 124, derecha: 124,
+  arrowdown: 125, down: 125, abajo: 125, arrowup: 126, up: 126, arriba: 126,
+  home: 115, inicio: 115, end: 119, fin: 119, pageup: 116, pagedown: 121, space: 49, espacio: 49,
+};
+const F = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111];
+
+// Nombres de programas de Windows que el modelo puede usar → su equivalente en Mac
+const PROGRAMAS = {
+  excel: "Microsoft Excel", winword: "Microsoft Word", word: "Microsoft Word", powerpnt: "Microsoft PowerPoint",
+  powerpoint: "Microsoft PowerPoint", outlook: "Microsoft Outlook", notepad: "TextEdit", "bloc de notas": "TextEdit",
+  explorer: "Finder", explorador: "Finder", calc: "Calculator", calculadora: "Calculator", chrome: "Google Chrome",
+  msedge: "Microsoft Edge", edge: "Microsoft Edge", safari: "Safari", teams: "Microsoft Teams",
+};
+
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function traducirError(txt) {
+  const t = String(txt || "");
+  if (/-1719|-25211|assistive|asistencia|not allowed|no está permitido|accessibility/i.test(t)) {
+    return "DropRAG Desktop no tiene permiso de Accesibilidad. El usuario debe activarlo en Ajustes del Sistema › Privacidad y seguridad › Accesibilidad (marcar DropRAG Desktop o Electron) y volver a intentarlo. Díselo y para.";
+  }
+  if (/-1743|Apple ?Events|automation/i.test(t)) {
+    return "macOS no deja controlar System Events. El usuario debe permitirlo en Ajustes del Sistema › Privacidad y seguridad › Automatización. Díselo y para.";
+  }
+  if (/ESE_PROGRAMA_YA_NO_ESTA/.test(t)) return "Ese programa ya no está abierto. Usa listar_ventanas o abrir_programa.";
+  if (/SIN_VENTANAS/.test(t)) return "El programa no tiene ninguna ventana abierta. Prueba Cmd+N (pulsar_tecla 'Ctrl+N') o abrir_programa.";
+  if (/Invalid index|Can.t get|-1728/i.test(t)) return "Ese elemento ya no existe (la ventana ha cambiado). Vuelve a leer la ventana.";
+  return t.replace(/^.*execution error:\s*/i, "").replace(/\s*\(-?\d+\)\s*$/, "").trim().slice(0, 300) || "Error desconocido en el Mac";
+}
+
+class EjecutorMac {
+  constructor(propioPid) {
+    this.propio = Number(propioPid) || process.pid;
+    this.objetivo = null; // pid del programa de trabajo (se usa su ventana del frente)
+    this.rutas = new Map();
+  }
+
+  jxa(orden, timeoutMs = 40000) {
+    return new Promise((ok, ko) => {
+      execFile("osascript", ["-l", "JavaScript", "-e", SCRIPT, JSON.stringify(orden)], { timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err) return ko(new Error(traducirError(stderr || err.message)));
+        try { ok(JSON.parse(String(stdout).trim() || "{}")); } catch { ok({}); }
+      });
+    });
+  }
+
+  async frontal() { return this.jxa({ accion: "frontal" }); }
+
+  async asegurarObjetivo() {
+    if (this.objetivo) return this.objetivo;
+    const f = await this.frontal();
+    if (f.pid && f.pid !== this.propio) { this.objetivo = f.pid; return f.pid; }
+    throw new Error("No hay ventana de trabajo. Usa listar_ventanas y activar_ventana, o abrir_programa.");
+  }
+
+  // Si tras una acción hay otro programa delante (un diálogo de otra app), pasa a ser el de trabajo
+  async seguirFoco() {
+    try {
+      const f = await this.frontal();
+      if (f.pid && f.pid !== this.propio && f.pid !== this.objetivo) {
+        this.objetivo = f.pid;
+        return ` Ahora la ventana activa es «${f.titulo || f.nombre}»: léela con leer_ventana.`;
+      }
+    } catch {}
+    return "";
+  }
+
+  info(ref) {
+    const i = this.rutas.get(Number(ref));
+    if (!i) throw new Error(`No existe el elemento [${ref}]. Vuelve a leer la ventana (leer_ventana).`);
+    return i;
+  }
+
+  async enviar(accion, a = {}) {
+    switch (accion) {
+      case "listar_ventanas": {
+        const r = await this.jxa({ accion: "listar", propio: this.propio });
+        const v = r.ventanas || [];
+        if (!v.length) return { salida: "No hay ventanas abiertas. Usa abrir_programa." };
+        const lin = v.map((x) => `id=${x.pid * 100 + Math.min(x.wi, 99)} · ${x.titulo} · [${x.proceso}]${x.pid === this.objetivo && x.wi === 0 ? "  ← ventana de trabajo" : ""}`);
+        return { salida: "Ventanas abiertas:\n" + lin.join("\n") };
+      }
+      case "activar_ventana": {
+        const id = Number(a.id);
+        const pid = Math.floor(id / 100), wi = id % 100;
+        const r = await this.jxa({ accion: "activar", pid, wi });
+        this.objetivo = pid;
+        return { salida: `Ventana de trabajo: «${r.titulo}». Léela con leer_ventana.` };
+      }
+      case "abrir_programa": {
+        const nombre = String(a.nombre || "").trim();
+        const antes = (await this.frontal().catch(() => ({}))).pid;
+        const esRuta = /^(https?:\/\/|\/|~\/)/i.test(nombre) || /\.[a-z0-9]{2,5}$/i.test(nombre);
+        const args = esRuta ? [nombre.replace(/^~\//, process.env.HOME + "/")] : ["-a", PROGRAMAS[nombre.toLowerCase()] || nombre];
+        await new Promise((ok, ko) => execFile("open", args, { timeout: 20000 }, (err, _o, se) => (err ? ko(new Error(`No he podido abrir «${nombre}» en este Mac${se ? `: ${String(se).trim().slice(0, 150)}` : ""}. Comprueba el nombre del programa.`)) : ok())));
+        for (let i = 0; i < 30; i++) {
+          await dormir(300);
+          const f = await this.frontal().catch(() => ({}));
+          if (f.pid && f.pid !== this.propio && (f.pid !== antes || i > 10)) {
+            this.objetivo = f.pid;
+            await dormir(600);
+            return { salida: `Abierto «${nombre}». Ventana de trabajo: «${f.titulo || f.nombre}». Léela con leer_ventana.` };
+          }
+        }
+        return { salida: `He abierto «${nombre}», pero no ha aparecido delante. Usa listar_ventanas para buscarlo.` };
+      }
+      case "leer_ventana": {
+        const pid = await this.asegurarObjetivo();
+        const r = await this.jxa({ accion: "leer", pid }, 60000);
+        const TIPOS = {
+          AXButton: "Botón", AXTextField: "Campo", AXTextArea: "Campo de texto", AXSecureTextField: "Campo", AXSearchField: "Campo de búsqueda",
+          AXComboBox: "Desplegable", AXPopUpButton: "Desplegable", AXCheckBox: "Casilla", AXRadioButton: "Opción", AXMenuButton: "Menú",
+          AXMenuItem: "Menú", AXLink: "Enlace", AXCell: "Celda", AXRow: "Fila", AXTab: "Pestaña", AXSlider: "Deslizador", AXIncrementor: "Selector numérico",
+        };
+        this.rutas = new Map();
+        const refs = [];
+        const lineas = [];
+        let n = 0;
+        for (const it of r.items || []) {
+          if (!it.ruta) { lineas.push(`Texto: ${it.nombre}`); continue; }
+          n++;
+          this.rutas.set(n, { ruta: it.ruta, nombre: it.nombre, password: !!it.password });
+          refs.push({ ref: n, tipo: it.rol, nombre: it.nombre, password: !!it.password });
+          let l = `[${n}] ${TIPOS[it.rol] || it.rol} «${it.nombre}»`;
+          if (it.password) l += " (contraseña)";
+          else if (it.valor && it.valor !== it.nombre) l += it.rol === "AXTextArea" ? `\n    Contenido: ${it.valor.replace(/\n/g, "\n    ")}` : ` = "${it.valor}"`;
+          lineas.push(l);
+        }
+        let cuerpo = lineas.join("\n");
+        if (cuerpo.length > 14000) cuerpo = cuerpo.slice(0, 14000) + "\n[…ventana muy larga: recortada]";
+        return { salida: `Ventana: «${r.titulo}» [${r.proceso}] id=${pid * 100}\nElementos (usa el número [ref] para clic/escribir):\n${cuerpo}`, refs, ventana: r.titulo || r.proceso };
+      }
+      case "clic":
+      case "doble_clic": {
+        const pid = await this.asegurarObjetivo();
+        const i = this.info(a.ref);
+        await this.jxa({ accion: "clic", pid, ruta: i.ruta, doble: accion === "doble_clic" });
+        return { salida: `${accion === "doble_clic" ? "Doble clic" : "Clic"} en [${a.ref}] «${i.nombre}».${await this.seguirFoco()} Comprueba el resultado con leer_ventana.` };
+      }
+      case "escribir": {
+        const pid = await this.asegurarObjetivo();
+        const i = this.info(a.ref);
+        if (i.password) throw new Error("BLOQUEADO POR SEGURIDAD: es un campo de contraseña. Las contraseñas las escribe el usuario.");
+        const r = await this.jxa({ accion: "escribir", pid, ruta: i.ruta, texto: String(a.texto ?? ""), borrar: !!a.borrar });
+        return { salida: `Escrito en [${a.ref}] «${i.nombre}».${r.valor != null ? ` Valor actual del campo: "${r.valor}".` : " Comprueba el resultado con leer_ventana."}` };
+      }
+      case "pulsar_tecla":
+      case "desplazar": {
+        const pid = await this.asegurarObjetivo();
+        const tecla = accion === "desplazar" ? (a.direccion === "arriba" ? "PageUp" : "PageDown") : String(a.tecla || "");
+        const partes = tecla.split("+").map((s) => s.trim()).filter(Boolean);
+        if (!partes.length) throw new Error("Tecla vacía.");
+        const mods = [];
+        for (const m of partes.slice(0, -1)) {
+          const ml = m.toLowerCase();
+          // Los atajos de Windows (Ctrl+S…) en Mac son con Cmd
+          if (["ctrl", "control", "cmd", "command", "comando"].includes(ml)) mods.push("command down");
+          else if (["alt", "option", "opción"].includes(ml)) mods.push("option down");
+          else if (["shift", "mayus", "mayús"].includes(ml)) mods.push("shift down");
+          else throw new Error(`Modificador no reconocido: ${m} (usa Ctrl/Cmd, Alt u Shift).`);
+        }
+        const k = partes[partes.length - 1], kl = k.toLowerCase();
+        const orden = { accion: "tecla", pid, mods };
+        if (CODIGOS[kl] != null) orden.codigo = CODIGOS[kl];
+        else if (/^f([1-9]|1[0-2])$/.test(kl)) orden.codigo = F[Number(kl.slice(1)) - 1];
+        else if (k.length === 1) orden.caracter = kl;
+        else throw new Error(`Tecla no reconocida: ${k}`);
+        await this.jxa(orden);
+        return { salida: accion === "desplazar" ? `Desplazado hacia ${a.direccion}. Vuelve a leer la ventana.` : `Pulsado ${tecla}.${await this.seguirFoco()}` };
+      }
+    }
+    throw new Error(`Acción desconocida: ${accion}`);
+  }
+
+  cerrar() {}
+}
+
+module.exports = { EjecutorMac };

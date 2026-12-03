@@ -1,0 +1,343 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# DropRAG Desktop — ejecutor de Windows (UI Automation)
+# Proceso persistente: lee órdenes JSON por stdin (una por línea) y responde
+# una línea JSON por orden: { id, ok, salida, refs?, ventana?, error? }
+# ═══════════════════════════════════════════════════════════════════════════
+param([string]$PropiaVentana = "0")
+$ErrorActionPreference = "Stop"
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class W32 {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
+}
+"@
+# Coordenadas reales aunque la pantalla esté escalada al 125 % / 150 %
+[W32]::SetProcessDPIAware() | Out-Null
+
+$AE = [System.Windows.Automation.AutomationElement]
+$TW = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$propia = [IntPtr]([int64]$PropiaVentana)
+$script:objetivo = [IntPtr]::Zero
+$script:refs = @{}
+
+$TIPOS = @{
+  'Button' = 'Botón'; 'SplitButton' = 'Botón'; 'Edit' = 'Campo'; 'ComboBox' = 'Desplegable';
+  'CheckBox' = 'Casilla'; 'RadioButton' = 'Opción'; 'ListItem' = 'Elemento de lista'; 'MenuItem' = 'Menú';
+  'TabItem' = 'Pestaña'; 'Hyperlink' = 'Enlace'; 'TreeItem' = 'Elemento de árbol'; 'DataItem' = 'Celda';
+  'Spinner' = 'Selector numérico'; 'Slider' = 'Deslizador'; 'Document' = 'Documento'
+}
+
+function Escribir-Respuesta($obj) {
+  [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress -Depth 6))
+  [Console]::Out.Flush()
+}
+
+function Nombre-Ventana([IntPtr]$h) {
+  try { return $AE::FromHandle($h).Current.Name } catch { return "?" }
+}
+
+function Objetivo {
+  if ($script:objetivo -ne [IntPtr]::Zero -and [W32]::IsWindow($script:objetivo)) { return $script:objetivo }
+  $f = [W32]::GetForegroundWindow()
+  if ($f -ne [IntPtr]::Zero -and $f -ne $propia) { $script:objetivo = $f; return $f }
+  throw "No hay ventana de trabajo. Usa listar_ventanas y activar_ventana, o abrir_programa."
+}
+
+function Activar([IntPtr]$h) {
+  if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null }
+  [W32]::SetForegroundWindow($h) | Out-Null
+  Start-Sleep -Milliseconds 120
+  if ([W32]::GetForegroundWindow() -ne $h) {
+    try { $AE::FromHandle($h).SetFocus() } catch {}
+    Start-Sleep -Milliseconds 120
+  }
+  if ([W32]::GetForegroundWindow() -ne $h) {
+    # Windows no deja robar el foco sin una pulsación previa: Shift (no abre menús, a diferencia de Alt)
+    [W32]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+    [W32]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+    [W32]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Milliseconds 150
+  }
+}
+
+# Si tras una acción aparece otra ventana delante (un diálogo), pasa a ser la de trabajo
+function Seguir-Foco {
+  $f = [W32]::GetForegroundWindow()
+  if ($f -ne [IntPtr]::Zero -and $f -ne $propia -and $f -ne $script:objetivo) {
+    $script:objetivo = $f
+    return " Ahora la ventana activa es «$(Nombre-Ventana $f)»: léela con leer_ventana."
+  }
+  return ""
+}
+
+function Listar-Ventanas {
+  $lin = New-Object System.Collections.Generic.List[string]
+  $vs = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($v in $vs) {
+    try {
+      $c = $v.Current
+      $h = [IntPtr]$c.NativeWindowHandle
+      if ($h -eq [IntPtr]::Zero -or $h -eq $propia -or $c.IsOffscreen -or [string]::IsNullOrWhiteSpace($c.Name)) { continue }
+      if ($c.ClassName -in @('Shell_TrayWnd', 'Progman', 'WorkerW')) { continue }
+      $proc = try { (Get-Process -Id $c.ProcessId).ProcessName } catch { "?" }
+      $marca = if ($h -eq $script:objetivo) { "  ← ventana de trabajo" } else { "" }
+      $lin.Add("id=$([int64]$h) · $($c.Name) · [$proc]$marca")
+    } catch {}
+  }
+  if ($lin.Count -eq 0) { return "No hay ventanas abiertas. Usa abrir_programa." }
+  return "Ventanas abiertas:`n" + ($lin -join "`n")
+}
+
+function Activar-Ventana($id) {
+  $h = [IntPtr]([int64]$id)
+  if (-not [W32]::IsWindow($h)) { throw "No existe la ventana id=$id. Vuelve a listar_ventanas." }
+  $script:objetivo = $h
+  Activar $h
+  return "Ventana de trabajo: «$(Nombre-Ventana $h)». Léela con leer_ventana."
+}
+
+function Abrir-Programa($nombre) {
+  $antes = [W32]::GetForegroundWindow()
+  Start-Process -FilePath $nombre
+  for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 300
+    $f = [W32]::GetForegroundWindow()
+    if ($f -ne [IntPtr]::Zero -and $f -ne $antes -and $f -ne $propia) {
+      $script:objetivo = $f
+      Start-Sleep -Milliseconds 800
+      return "Abierto «$nombre». Ventana de trabajo: «$(Nombre-Ventana $f)». Léela con leer_ventana."
+    }
+  }
+  return "He lanzado «$nombre», pero no ha aparecido una ventana nueva delante. Usa listar_ventanas para buscarla."
+}
+
+function Valor-De($e) {
+  $p = $null
+  try {
+    if ($e.Current.IsPassword) { return "(contraseña oculta)" }
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+      $v = [string]$p.Current.Value
+      if ($v.Length -gt 300) { $v = $v.Substring(0, 300) + "…" }
+      return $v
+    }
+  } catch {}
+  return $null
+}
+
+function Texto-Documento($e) {
+  $p = $null
+  try {
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$p)) {
+      return [string]$p.DocumentRange.GetText(6000)
+    }
+  } catch {}
+  return $null
+}
+
+function Leer-Ventana {
+  $h = Objetivo
+  $raiz = $AE::FromHandle($h)
+  $script:refs = @{}
+  $refsInfo = New-Object System.Collections.Generic.List[object]
+  $lineas = New-Object System.Collections.Generic.List[string]
+  $n = 0; $visitados = 0
+  $pila = New-Object System.Collections.Stack
+  $pila.Push(@($raiz, 0))
+  while ($pila.Count -gt 0 -and $visitados -lt 1500 -and $n -lt 350) {
+    $item = $pila.Pop(); $e = $item[0]; $prof = $item[1]
+    $visitados++
+    try {
+      $c = $e.Current
+      if (-not $c.IsOffscreen -or $prof -eq 0) {
+        $tipo = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
+        if ($nombre.Length -gt 120) { $nombre = $nombre.Substring(0, 120) + "…" }
+        if ($TIPOS.ContainsKey($tipo) -and $c.IsEnabled) {
+          $n++
+          $script:refs[$n] = $e
+          $linea = "[$n] $($TIPOS[$tipo]) «$nombre»"
+          if ($c.IsPassword) { $linea += " (contraseña)" }
+          elseif ($tipo -eq 'Document') {
+            $t = Texto-Documento $e
+            if ($t) { $linea += "`n    Contenido: " + ($t -replace '\r?\n', "`n    ") }
+          } else {
+            $v = Valor-De $e
+            if ($null -ne $v -and $v -ne '' -and $v -ne $nombre) { $linea += " = `"$v`"" }
+          }
+          if ($c.HasKeyboardFocus) { $linea += "  ← tiene el foco" }
+          $lineas.Add($linea)
+          $refsInfo.Add(@{ ref = $n; tipo = $tipo; nombre = $nombre; password = [bool]$c.IsPassword })
+        } elseif ($tipo -eq 'Text' -and $nombre) {
+          $lineas.Add("Texto: $nombre")
+        }
+      }
+      if ($prof -lt 30) {
+        # Se apilan los hijos en orden inverso para leerlos de arriba abajo
+        $hijos = New-Object System.Collections.Generic.List[object]
+        $h2 = $TW.GetFirstChild($e)
+        while ($h2 -ne $null -and $hijos.Count -lt 400) { $hijos.Add($h2); $h2 = $TW.GetNextSibling($h2) }
+        for ($i = $hijos.Count - 1; $i -ge 0; $i--) { $pila.Push(@($hijos[$i], ($prof + 1))) }
+      }
+    } catch {}
+  }
+  $titulo = Nombre-Ventana $h
+  $proc = try { (Get-Process -Id $raiz.Current.ProcessId).ProcessName } catch { "?" }
+  $cab = "Ventana: «$titulo» [$proc] id=$([int64]$h)`nElementos (usa el número [ref] para clic/escribir):"
+  $cuerpo = ($lineas -join "`n")
+  if ($cuerpo.Length -gt 14000) { $cuerpo = $cuerpo.Substring(0, 14000) + "`n[…ventana muy larga: recortada]" }
+  if ($n -ge 350) { $cuerpo += "`n[…hay más elementos; desplázate o usa atajos de teclado]" }
+  return @{ salida = "$cab`n$cuerpo"; refs = $refsInfo.ToArray(); ventana = $titulo }
+}
+
+function Elemento($ref) {
+  $e = $script:refs[[int]$ref]
+  if (-not $e) { throw "No existe el elemento [$ref]. Vuelve a leer la ventana (leer_ventana)." }
+  return $e
+}
+
+function Clic($ref, [bool]$doble) {
+  $e = Elemento $ref
+  $nombre = $e.Current.Name
+  Activar (Objetivo)
+  $r = $e.Current.BoundingRectangle
+  if (-not $r.IsEmpty -and $r.Width -gt 0 -and -not $e.Current.IsOffscreen) {
+    $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+    [W32]::SetCursorPos($x, $y) | Out-Null
+    Start-Sleep -Milliseconds 60
+    $veces = if ($doble) { 2 } else { 1 }
+    for ($i = 0; $i -lt $veces; $i++) {
+      [W32]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero)
+      [W32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 70
+    }
+  } else {
+    $p = $null
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
+    elseif ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select() }
+    elseif ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle() }
+    else { throw "El elemento [$ref] no está visible. Desplázate (desplazar) y vuelve a leer la ventana." }
+  }
+  Start-Sleep -Milliseconds 700
+  $que = if ($doble) { "Doble clic" } else { "Clic" }
+  return "$que en [$ref] «$nombre»." + (Seguir-Foco) + " Comprueba el resultado con leer_ventana."
+}
+
+function Pegar-Texto([string]$t) {
+  if ($t.Length -eq 0) { return }
+  [System.Windows.Forms.Clipboard]::SetText($t)
+  Start-Sleep -Milliseconds 80
+  [System.Windows.Forms.SendKeys]::SendWait("^v")
+  Start-Sleep -Milliseconds 250
+}
+
+function Escribir($ref, [string]$texto, [bool]$borrar) {
+  $e = Elemento $ref
+  if ($e.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: es un campo de contraseña. Las contraseñas las escribe el usuario." }
+  Activar (Objetivo)
+  $r = $e.Current.BoundingRectangle
+  if (-not $r.IsEmpty -and $r.Width -gt 0 -and -not $e.Current.IsOffscreen) {
+    [W32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+    [W32]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero)
+    [W32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+  } else {
+    try { $e.SetFocus() } catch {}
+  }
+  Start-Sleep -Milliseconds 150
+  if ($borrar) {
+    [System.Windows.Forms.SendKeys]::SendWait("^a"); Start-Sleep -Milliseconds 80
+    [System.Windows.Forms.SendKeys]::SendWait("{DEL}"); Start-Sleep -Milliseconds 80
+  }
+  Pegar-Texto $texto
+  $v = Valor-De $e
+  $comp = if ($null -ne $v) { " Valor actual del campo: `"$v`"." } else { " Comprueba el resultado con leer_ventana." }
+  return "Escrito en [$ref] «$($e.Current.Name)».$comp"
+}
+
+$TECLAS = @{
+  'enter' = '{ENTER}'; 'intro' = '{ENTER}'; 'return' = '{ENTER}'; 'tab' = '{TAB}'; 'escape' = '{ESC}'; 'esc' = '{ESC}';
+  'backspace' = '{BACKSPACE}'; 'retroceso' = '{BACKSPACE}'; 'delete' = '{DEL}'; 'supr' = '{DEL}'; 'insert' = '{INS}';
+  'arrowup' = '{UP}'; 'up' = '{UP}'; 'arriba' = '{UP}'; 'arrowdown' = '{DOWN}'; 'down' = '{DOWN}'; 'abajo' = '{DOWN}';
+  'arrowleft' = '{LEFT}'; 'left' = '{LEFT}'; 'izquierda' = '{LEFT}'; 'arrowright' = '{RIGHT}'; 'right' = '{RIGHT}'; 'derecha' = '{RIGHT}';
+  'home' = '{HOME}'; 'inicio' = '{HOME}'; 'end' = '{END}'; 'fin' = '{END}'; 'pageup' = '{PGUP}'; 'pagedown' = '{PGDN}';
+  'space' = ' '; 'espacio' = ' '
+}
+
+function Pulsar-Tecla([string]$tecla) {
+  $partes = @($tecla -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+  if ($partes.Count -eq 0) { throw "Tecla vacía." }
+  $mods = ''
+  if ($partes.Count -gt 1) {
+    foreach ($m in $partes[0..($partes.Count - 2)]) {
+      switch -Regex ($m.ToLower()) {
+        '^(ctrl|control|cmd)$' { $mods += '^' }
+        '^alt$' { $mods += '%' }
+        '^(shift|mayus|mayús)$' { $mods += '+' }
+        default { throw "Modificador no reconocido: $m (usa Ctrl, Alt o Shift)." }
+      }
+    }
+  }
+  $k = $partes[-1]; $kl = $k.ToLower()
+  if ($TECLAS.ContainsKey($kl)) { $cod = $TECLAS[$kl] }
+  elseif ($kl -match '^f([1-9]|1[0-2])$') { $cod = "{F$($Matches[1])}" }
+  elseif ($k.Length -eq 1) { $cod = if ('+^%~(){}[]'.Contains($k)) { "{$k}" } else { $kl } }
+  else { throw "Tecla no reconocida: $k" }
+  Activar (Objetivo)
+  [System.Windows.Forms.SendKeys]::SendWait("$mods$cod")
+  Start-Sleep -Milliseconds 500
+  return "Pulsado $tecla." + (Seguir-Foco)
+}
+
+function Desplazar([string]$dir, $ref) {
+  $h = Objetivo
+  Activar $h
+  $r = if ($null -ne $ref) { (Elemento $ref).Current.BoundingRectangle } else { $AE::FromHandle($h).Current.BoundingRectangle }
+  [W32]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+  $delta = if ($dir -eq 'arriba') { 600 } else { -600 }
+  [W32]::mouse_event(0x0800, 0, 0, $delta, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 400
+  return "Desplazado hacia $dir. Vuelve a leer la ventana."
+}
+
+# ── Bucle principal ──────────────────────────────────────────────────────────
+Escribir-Respuesta @{ id = 0; ok = $true; salida = "listo" }
+while ($true) {
+  $linea = [Console]::In.ReadLine()
+  if ($null -eq $linea) { break }
+  $id = $null
+  try {
+    $o = $linea | ConvertFrom-Json
+    $id = $o.id
+    $a = $o.args
+    switch ($o.accion) {
+      'listar_ventanas' { $res = @{ salida = (Listar-Ventanas) } }
+      'activar_ventana' { $res = @{ salida = (Activar-Ventana $a.id) } }
+      'abrir_programa'  { $res = @{ salida = (Abrir-Programa ([string]$a.nombre)) } }
+      'leer_ventana'    { $res = Leer-Ventana }
+      'clic'            { $res = @{ salida = (Clic $a.ref $false) } }
+      'doble_clic'      { $res = @{ salida = (Clic $a.ref $true) } }
+      'escribir'        { $res = @{ salida = (Escribir $a.ref ([string]$a.texto) ([bool]$a.borrar)) } }
+      'pulsar_tecla'    { $res = @{ salida = (Pulsar-Tecla ([string]$a.tecla)) } }
+      'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
+      'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
+      default { throw "Acción desconocida: $($o.accion)" }
+    }
+    $res.id = $id; $res.ok = $true
+  } catch {
+    $res = @{ id = $id; ok = $false; error = $_.Exception.Message }
+  }
+  Escribir-Respuesta $res
+}
