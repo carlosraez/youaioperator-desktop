@@ -15,6 +15,7 @@ const CAMPO_TARJETA = /\b(tarjeta|card|cvv|cvc|iban|n[uú]mero de cuenta|contras
 const PROGRAMA_PROHIBIDO = /(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|gpedit|taskschd|diskpart|format|reg|sc|net|netsh|bcdedit)(\.exe|\.msc)?$|\.(bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|reg|scr|hta|lnk)$/i;
 
 let ejecutor = null;
+const VISION = new Set(["leer_ventana", "abrir_programa", "activar_ventana", "clic_posicion", "teclear"]);
 let ultima = { ventana: "", refs: new Map() };
 
 const { PuenteNavegador } = require("./puente-navegador");
@@ -61,7 +62,7 @@ const corto = (s, n = 60) => (String(s || "").length > n ? String(s).slice(0, n)
 function riesgo(nombre, a) {
   const ventana = ultima.ventana || "";
   const info = a?.ref != null ? ultima.refs.get(Number(a.ref)) : null;
-  const tocaVentana = ["clic", "doble_clic", "escribir", "pulsar_tecla"].includes(nombre);
+  const tocaVentana = ["clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "teclear"].includes(nombre);
   if (tocaVentana && VENTANA_BANCA.test(ventana)) return { nivel: "bloqueado", motivo: `la ventana «${corto(ventana)}» es de banca o pagos` };
 
   if (nombre === "abrir_programa") {
@@ -76,6 +77,17 @@ function riesgo(nombre, a) {
     if (TEXTO_PAGO.test(info.nombre)) return { nivel: "bloqueado", motivo: `el botón «${corto(info.nombre)}» es de pago o compra` };
     if (TEXTO_DESTRUCTIVO.test(info.nombre)) return { nivel: "confirmar", motivo: `pulsar «${corto(info.nombre)}» en «${corto(ventana)}» (borra, firma o publica)` };
     if (TEXTO_ENVIO.test(info.nombre)) return { nivel: "confirmar", motivo: `pulsar «${corto(info.nombre)}» en «${corto(ventana)}» (envía o registra algo)` };
+  }
+  // Clic por posición: no hay nombre de Windows, así que se revisa lo que la IA dice que es el elemento
+  if (nombre === "clic_posicion") {
+    const el = String(a?.elemento || "");
+    if (!el.trim()) return { nivel: "confirmar", motivo: `pulsar en (${a?.x}, ${a?.y}) de «${corto(ventana)}» sin saber qué es` };
+    if (TEXTO_PAGO.test(el)) return { nivel: "bloqueado", motivo: `«${corto(el)}» es de pago o compra` };
+    if (TEXTO_DESTRUCTIVO.test(el)) return { nivel: "confirmar", motivo: `pulsar «${corto(el)}» en «${corto(ventana)}» (borra, firma o publica)` };
+    if (TEXTO_ENVIO.test(el)) return { nivel: "confirmar", motivo: `pulsar «${corto(el)}» en «${corto(ventana)}» (envía o registra algo)` };
+  }
+  if (nombre === "teclear" && CAMPO_TARJETA.test(String(a?.campo || ""))) {
+    return { nivel: "bloqueado", motivo: "es un campo de contraseña, tarjeta o cuenta bancaria" };
   }
   if (nombre === "pulsar_tecla" && /alt\s*\+\s*f4/i.test(String(a?.tecla || ""))) {
     return { nivel: "confirmar", motivo: `cerrar la ventana «${corto(ventana)}» (Alt+F4)` };
@@ -94,6 +106,8 @@ const DESCRIPCION = {
   pulsar_tecla: (a) => `Pulsando ${a.tecla}`,
   desplazar: (a) => `Desplazando hacia ${a.direccion}`,
   ver_pantalla: () => "Mirando la pantalla",
+  clic_posicion: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || `(${a.x}, ${a.y})`, 50)}»`,
+  teclear: (a) => `Escribiendo en «${corto(a.campo || "el campo activo", 40)}»`,
 };
 
 async function ejecutarAccion(nombre, a = {}, opciones = {}) {
@@ -117,7 +131,13 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     if (nombre === "leer_ventana") {
       ultima = { ventana: res.ventana || "", refs: new Map((res.refs || []).map((x) => [Number(x.ref), x])) };
     }
-    return { pasos, salida: String(res.salida || "Hecho."), imagen: res.imagen };
+    // 👁️ Visión en cada lectura: junto al texto de la ventana, el agente VE su captura
+    // (imprescindible con programas internos que no exponen sus botones)
+    let imagen = res.imagen;
+    if (!imagen && VISION.has(nombre)) {
+      try { imagen = (await ejecutor.enviar("ver_pantalla", { silencioso: true }, 20000)).imagen; } catch {}
+    }
+    return { pasos, salida: String(res.salida || "Hecho.") + (imagen && nombre !== "ver_pantalla" ? "\n(Captura de la ventana adjunta a continuación.)" : ""), imagen };
   } catch (e) {
     const msg = String(e?.message || e);
     if (/^BLOQUEADO/.test(msg)) return { pasos: [`⛔ ${msg}`], salida: msg };
@@ -128,4 +148,10 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
 
 function cerrar() { ejecutor?.cerrar(); puente?.cerrar(); }
 
-module.exports = { iniciar, iniciarPuente, navegadorConectado, finTarea, ejecutarAccion, cerrar, riesgo };
+// 🎓 Modo "Enséñame": una muestra de lo que el usuario tiene delante (ventana, campo con el foco, captura opcional)
+async function muestraGrabacion(conImagen) {
+  if (!ejecutor) return null;
+  try { return await ejecutor.enviar("muestra", { imagen: !!conImagen }, 20000); } catch { return null; }
+}
+
+module.exports = { iniciar, iniciarPuente, navegadorConectado, finTarea, ejecutarAccion, cerrar, riesgo, muestraGrabacion };

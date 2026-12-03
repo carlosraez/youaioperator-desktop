@@ -1,26 +1,29 @@
 {
   "name": "droprag-desktop",
-  "productName": "DropRAG Desktop",
+  "productName": "YouAI Operator",
   "version": "0.1.0",
-  "description": "Agente de DropRAG que hace tareas en los programas del ordenador",
+  "description": "YouAI Operator: operadores de IA que hacen el trabajo en los programas del ordenador",
   "author": "Generationstar S.L.",
   "private": true,
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "check": "node --check main.js && node --check preload.js && node --check executor/index.js && node --check executor/windows.js && node --check executor/mac.js && node --check executor/puente-navegador.js && node --check renderer/app.js",
+    "check": "node --check main.js && node --check operador.js && node --check demo.js && node --check preload.js && node --check executor/index.js && node --check executor/windows.js && node --check executor/mac.js && node --check executor/puente-navegador.js && node --check executor/archivos.js && node --check executor/leer.js && node --check renderer/app.js",
     "dist:win": "electron-builder --win nsis zip --x64",
-    "dist:mac": "electron-builder --mac dmg zip --arm64 --x64"
+    "dist:mac": "electron-builder --mac dmg zip --arm64 --x64",
+    "release": "electron-builder --publish always"
   },
   "devDependencies": {
     "electron": "^45.6.0",
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "ai.droprag.desktop",
-    "productName": "DropRAG Desktop",
+    "appId": "com.youaioperator.desktop",
+    "productName": "YouAI Operator",
     "files": [
       "main.js",
+      "operador.js",
+      "demo.js",
       "preload.js",
       "config.js",
       "executor/**",
@@ -35,24 +38,35 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "DropRAG Desktop"
+      "shortcutName": "YouAI Operator"
     },
     "mac": {
       "target": [
-        "dmg",
-        "zip"
+        "dmg"
       ],
       "category": "public.app-category.productivity",
       "extendInfo": {
-        "NSAppleEventsUsageDescription": "DropRAG Desktop controla los programas que le pidas para hacer tus tareas."
+        "NSAppleEventsUsageDescription": "YouAI Operator controla los programas que le pidas para hacer tus tareas.",
+        "NSMicrophoneUsageDescription": "YouAI Operator usa el micrófono solo mientras mantienes pulsado el botón de dictar."
       }
     },
     "dmg": {
-      "title": "DropRAG Desktop"
+      "title": "YouAI Operator"
     },
-    "artifactName": "DropRAG-Desktop-${os}-${arch}.${ext}"
+    "artifactName": "YouAI-Operator-${os}-${arch}.${ext}",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "carlosraez",
+        "repo": "youaioperator-desktop",
+        "releaseType": "release"
+      }
+    ]
   },
   "dependencies": {
+    "exceljs": "^4.4.0",
+    "mammoth": "^1.13.0",
+    "unpdf": "^2.2.3",
     "ws": "^8.18.0"
   }
 }

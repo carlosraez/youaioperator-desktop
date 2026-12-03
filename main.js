@@ -4,17 +4,22 @@
 // El "cerebro" es el mismo de la extensión: la Cloud Function agenteNavegadorPaso
 // con entorno: "escritorio".
 // ═══════════════════════════════════════════════════════════════════════════
-const { app, BrowserWindow, ipcMain, safeStorage, screen, shell, systemPreferences } = require("electron");
+const { app, BrowserWindow, ipcMain, safeStorage, screen, shell, systemPreferences, Notification, dialog, powerSaveBlocker, session } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const crypto = require("crypto");
 const acciones = require("./executor");
 const CFG = require("./config");
+const { Operador } = require("./operador");
+const demo = require("./demo");
 
 let win = null;
 
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) {
+  console.log("YouAI Operator ya está abierta: se trae al frente la ventana que ya tenías. Si quieres cargar una versión nueva, ciérrala antes (Cmd+Q / Alt+F4).");
+  app.quit();
+}
 app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
 function crearVentana() {
@@ -26,7 +31,7 @@ function crearVentana() {
     x: workArea.x + workArea.width - ancho,
     y: workArea.y,
     minWidth: 360,
-    title: "DropRAG Desktop",
+    title: "YouAI Operator",
     alwaysOnTop: true,
     backgroundColor: "#0b0d12",
     webPreferences: {
@@ -80,7 +85,7 @@ const WEB = CFG.webBase || "https://droprag.ai";
 let loginEnCurso = null;
 
 function paginaRespuesta(titulo, texto, ok) {
-  return `<!doctype html><meta charset="utf-8"><title>DropRAG Desktop</title>
+  return `<!doctype html><meta charset="utf-8"><title>YouAI Operator</title>
 <body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0d11;color:#e8e9ee;font:16px -apple-system,Segoe UI,sans-serif">
 <div style="text-align:center;max-width:420px;padding:32px">
 <div style="width:56px;height:56px;margin:0 auto;border-radius:18px;display:grid;place-items:center;background:${ok ? "linear-gradient(135deg,#8b7bff,#5b8cff,#3dc6ff)" : "#7f1d1d"};font-size:26px;color:#fff">${ok ? "✓" : "!"}</div>
@@ -141,6 +146,155 @@ async function uidDeToken(idToken) {
   return uid;
 }
 
+// ── HISTORIAL DE CONVERSACIONES (en este ordenador, cifrado con el llavero del sistema) ──
+const dirConv = () => path.join(app.getPath("userData"), "conversaciones");
+const MAX_CONV = 100;
+const cifrar = (obj) => { const t = JSON.stringify(obj); return safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t) : Buffer.from(t, "utf8"); };
+const descifrar = (buf) => JSON.parse(safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString("utf8"));
+const idValidoConv = (id) => typeof id === "string" && /^[a-z0-9]{6,30}$/.test(id);
+function leerIndice() {
+  try { return descifrar(fs.readFileSync(path.join(dirConv(), "indice.bin"))); } catch { return []; }
+}
+function guardarIndice(lista) {
+  fs.mkdirSync(dirConv(), { recursive: true });
+  fs.writeFileSync(path.join(dirConv(), "indice.bin"), cifrar(lista));
+}
+ipcMain.handle("conv:listar", () => leerIndice());
+ipcMain.handle("conv:leer", (_e, id) => {
+  if (!idValidoConv(id)) return null;
+  try { return descifrar(fs.readFileSync(path.join(dirConv(), `${id}.bin`))); } catch { return null; }
+});
+ipcMain.handle("conv:guardar", (_e, c) => {
+  if (!c || !idValidoConv(c.id)) return false;
+  fs.mkdirSync(dirConv(), { recursive: true });
+  fs.writeFileSync(path.join(dirConv(), `${c.id}.bin`), cifrar({ historial: c.historial || [], html: String(c.html || "") }));
+  let lista = leerIndice().filter((x) => x.id !== c.id);
+  lista.unshift({ id: c.id, titulo: String(c.titulo || "Conversación").slice(0, 80), actualizado: Date.now() });
+  for (const viejo of lista.slice(MAX_CONV)) { try { fs.unlinkSync(path.join(dirConv(), `${viejo.id}.bin`)); } catch {} }
+  guardarIndice(lista.slice(0, MAX_CONV));
+  return true;
+});
+ipcMain.handle("conv:borrar", (_e, id) => {
+  if (!idValidoConv(id)) return false;
+  try { fs.unlinkSync(path.join(dirConv(), `${id}.bin`)); } catch {}
+  guardarIndice(leerIndice().filter((x) => x.id !== id));
+  return true;
+});
+
+// ── MODO "ENSÉÑAME": se graba lo que hace el usuario para convertirlo en tarea guardada ──
+let grabacion = null;
+const MAX_IMAGENES_GRAB = 15;
+const MAX_MIN_GRAB = 20;
+
+ipcMain.handle("grabar:empezar", () => {
+  if (grabacion) return true;
+  grabacion = { inicio: Date.now(), eventos: [], imagenes: [], ultimaClave: "", ultimaVentana: "", ultimaImagen: 0, ocupado: false };
+  grabacion.temporizador = setInterval(async () => {
+    const g = grabacion;
+    if (!g || g.ocupado) return;
+    if (Date.now() - g.inicio > MAX_MIN_GRAB * 60000) { win?.webContents.send("grabar:limite"); return; }
+    g.ocupado = true;
+    try {
+      const cambioVentana = (m) => m && m.ventana !== g.ultimaVentana;
+      // Primero sin imagen (rápido); con imagen solo si cambió la ventana o hace >8 s de la última
+      let m = await acciones.muestraGrabacion(false);
+      if (!m || m.propia) return;
+      const quiereImagen = g.imagenes.length < MAX_IMAGENES_GRAB && (cambioVentana(m) || Date.now() - g.ultimaImagen > 8000);
+      const clave = `${m.proceso}|${m.ventana}|${m.foco?.tipo}|${m.foco?.nombre}|${m.foco?.valor}`;
+      if (clave === g.ultimaClave && !quiereImagen) return;
+      if (quiereImagen) {
+        const conImg = await acciones.muestraGrabacion(true);
+        if (conImg?.imagen) {
+          g.imagenes.push({ seg: Math.round((Date.now() - g.inicio) / 1000), ventana: m.ventana, imagen: conImg.imagen });
+          g.ultimaImagen = Date.now();
+        }
+      }
+      if (clave !== g.ultimaClave) {
+        g.ultimaClave = clave;
+        g.ultimaVentana = m.ventana;
+        g.eventos.push({ seg: Math.round((Date.now() - g.inicio) / 1000), programa: m.proceso, ventana: m.ventana, foco: m.foco || {} });
+        if (g.eventos.length > 400) g.eventos.shift();
+        win?.webContents.send("grabar:pasos", g.eventos.length);
+      }
+    } finally {
+      if (grabacion) grabacion.ocupado = false;
+    }
+  }, 2000);
+  return true;
+});
+
+ipcMain.handle("grabar:terminar", (_e, cancelar) => {
+  const g = grabacion;
+  grabacion = null;
+  if (!g) return null;
+  clearInterval(g.temporizador);
+  if (cancelar) return null;
+  return { segundos: Math.round((Date.now() - g.inicio) / 1000), eventos: g.eventos, imagenes: g.imagenes };
+});
+
+// ── OPERADOR: carpetas vigiladas, agenda, dudas y parte del día ─────────────
+let operador = null;
+let bloqueoSueno = null;
+const colaOperador = [];
+function avisar(titulo, cuerpo) {
+  try {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title: titulo, body: String(cuerpo || "").slice(0, 220), silent: false });
+    n.on("click", () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+    n.show();
+  } catch {}
+}
+function mantenerDespierto() {
+  // Con el operador activo, el ordenador no se suspende solo (la pantalla sí puede apagarse)
+  const quiere = !!operador?.cfg.activo;
+  if (quiere && bloqueoSueno === null) bloqueoSueno = powerSaveBlocker.start("prevent-app-suspension");
+  if (!quiere && bloqueoSueno !== null) { powerSaveBlocker.stop(bloqueoSueno); bloqueoSueno = null; }
+}
+function iniciarOperador() {
+  operador = new Operador(app.getPath("userData"));
+  operador.on("tarea", (t) => {
+    colaOperador.push(t);
+    operador.anotar({ id: t.id, regla: t.regla, motivo: t.motivo, estado: "en cola" });
+    win?.webContents.send("operador:hay", colaOperador.length);
+  });
+  operador.on("parte", (p) => {
+    win?.webContents.send("operador:parte", p);
+    avisar("Parte del día · DropRAG", `${p.hechas.length} tareas hechas · ${p.dudas.length} dudas pendientes${p.errores.length ? ` · ${p.errores.length} con error` : ""}`);
+  });
+  operador.on("aviso", (t) => { win?.webContents.send("operador:aviso", t); avisar("DropRAG Operador", t); });
+  operador.iniciar();
+  mantenerDespierto();
+}
+ipcMain.handle("operador:estado", () => ({ ...operador.estado(), cola: colaOperador.length }));
+ipcMain.handle("operador:activar", (_e, v) => { const r = operador.activar(v); mantenerDespierto(); return r; });
+ipcMain.handle("operador:regla", (_e, r) => operador.guardarRegla(r));
+ipcMain.handle("operador:borrar", (_e, id) => operador.borrarRegla(String(id)));
+ipcMain.handle("operador:anotar", (_e, e) => operador.anotar(e || {}));
+ipcMain.handle("operador:parteHora", (_e, h) => operador.ponerParte(String(h || "")));
+ipcMain.handle("operador:parte", () => operador.parte());
+ipcMain.handle("operador:siguiente", () => colaOperador.shift() || null);
+ipcMain.handle("operador:aviso", (_e, titulo, cuerpo) => { avisar(String(titulo || "DropRAG"), String(cuerpo || "")); return true; });
+ipcMain.handle("operador:elegirCarpeta", async () => {
+  const r = await dialog.showOpenDialog(win, { title: "Carpeta que vigilará el operador", properties: ["openDirectory"] });
+  return r.canceled ? null : r.filePaths[0];
+});
+
+// ── PRUEBA EN 2 MINUTOS: facturas de ejemplo en Documentos/DropRAG Prueba ──
+ipcMain.handle("demo:preparar", () => demo.preparar(app.getPath("documents")));
+ipcMain.handle("demo:otraFactura", () => demo.otraFactura(app.getPath("documents")));
+ipcMain.handle("demo:abrir", (_e, ruta) => {
+  const base = path.join(app.getPath("documents"), "DropRAG Prueba");
+  const abs = path.resolve(String(ruta || base));
+  if (abs.startsWith(base)) shell.openPath(abs);
+  return true;
+});
+
+// ── MICRÓFONO: solo para dictar mientras se mantiene pulsado el botón ───────
+ipcMain.handle("micro:permiso", async () => {
+  if (process.platform !== "darwin") return true;
+  try { return await systemPreferences.askForMediaAccess("microphone"); } catch { return false; }
+});
+
 ipcMain.handle("navegador:estado", () => acciones.navegadorConectado());
 ipcMain.handle("tarea:fin", () => { acciones.finTarea(); return true; });
 
@@ -155,13 +309,13 @@ ipcMain.handle("login:navegador", () => {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (terminado || u.searchParams.get("estado") !== estado) {
         res.writeHead(400);
-        return res.end(paginaRespuesta("Enlace caducado", "Vuelve a DropRAG Desktop y pulsa «Continuar con Google» otra vez.", false));
+        return res.end(paginaRespuesta("Enlace caducado", "Vuelve a YouAI Operator y pulsa «Continuar con Google» otra vez.", false));
       }
       try {
         const s = await canjearToken(u.searchParams.get("token") || "");
         guardarSesion(s);
         res.writeHead(200);
-        res.end(paginaRespuesta("DropRAG Desktop conectado", `Has entrado como ${s.email || "tu cuenta"}. Ya puedes cerrar esta pestaña y volver a la app.`, true));
+        res.end(paginaRespuesta("YouAI Operator conectado", `Has entrado como ${s.email || "tu cuenta"}. Ya puedes cerrar esta pestaña y volver a la app.`, true));
         terminar({ ok: true, email: s.email });
         if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
       } catch (e) {
@@ -208,7 +362,7 @@ ipcMain.handle("encima", (_e, valor) => { win?.setAlwaysOnTop(!!valor); return !
 // En Mac, controlar otros programas necesita el permiso de Accesibilidad: macOS lo pide aquí
 ipcMain.handle("permisos", (_e, preguntar = true) => {
   if (process.platform !== "darwin") return { accesibilidad: true };
-  return { accesibilidad: systemPreferences.isTrustedAccessibilityClient(!!preguntar), app: app.isPackaged ? "DropRAG Desktop" : "Electron" };
+  return { accesibilidad: systemPreferences.isTrustedAccessibilityClient(!!preguntar), app: app.isPackaged ? "YouAI Operator" : "Electron" };
 });
 // Abre directamente Ajustes del Sistema › Privacidad y seguridad › Accesibilidad
 ipcMain.handle("abrir:accesibilidad", () => {
@@ -217,9 +371,15 @@ ipcMain.handle("abrir:accesibilidad", () => {
 });
 
 app.whenReady().then(() => {
+  // Solo la ventana de la app puede pedir el micrófono (para dictar); nada más
+  session.defaultSession.setPermissionRequestHandler((wc, permiso, cb, detalles) => {
+    cb(permiso === "media" && wc === win?.webContents && (detalles?.mediaTypes || []).every((m) => m === "audio"));
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permiso) => permiso === "media" && wc === win?.webContents);
   crearVentana();
+  iniciarOperador();
   // 🌐 Puente con la extensión de Chrome
   const puente = acciones.iniciarPuente({ token: tokenApp, uid: uidDeToken });
   puente.on("estado", (conectado) => win?.webContents.send("navegador:estado", conectado));
 });
-app.on("window-all-closed", () => { acciones.cerrar(); app.quit(); });
+app.on("window-all-closed", () => { acciones.cerrar(); operador?.parar(); app.quit(); });

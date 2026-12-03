@@ -122,11 +122,57 @@ function run(argv) {
       const v = seguro(() => e.value(), null);
       return out({ valor: v == null ? null : String(v).slice(0, 300) });
     }
+    case "muestra": {
+      const p = se.processes.whose({ frontmost: true })[0];
+      const pid = p.unixId();
+      if (pid === a.propio) return out({ propia: true });
+      const w = seguro(() => p.windows[0], null);
+      let foco = {};
+      const e = seguro(() => p.attributes.byName("AXFocusedUIElement").value(), null);
+      if (e) {
+        const rol = seguro(() => e.role(), "");
+        const secreto = rol === "AXSecureTextField" || seguro(() => e.subrole(), "") === "AXSecureTextField";
+        const v = secreto ? "(contraseña)" : seguro(() => e.value(), "");
+        foco = { tipo: rol, nombre: String(seguro(() => e.name(), "") || seguro(() => e.description(), "") || ""), valor: typeof v === "string" || typeof v === "number" ? String(v).slice(0, 200) : "" };
+      }
+      return out({
+        pid, proceso: p.name(), ventana: w ? seguro(() => w.name(), "") : "", foco,
+        pos: w ? seguro(() => w.position(), null) : null, tam: w ? seguro(() => w.size(), null) : null,
+      });
+    }
     case "bounds": {
       const p = proc(a.pid);
       alFrente(p);
       const w = p.windows[0];
       return out({ pos: w.position(), tam: w.size(), titulo: seguro(() => w.name(), p.name()) });
+    }
+    case "clicxy": {
+      // Clic real en una posición de pantalla (puntos de macOS), para programas sin elementos accesibles
+      const p = proc(a.pid);
+      alFrente(p);
+      ObjC.import("CoreGraphics");
+      const pt = $.CGPointMake(a.x, a.y);
+      const der = !!a.derecho;
+      const tAbajo = der ? 3 : 1, tArriba = der ? 4 : 2, boton = der ? 1 : 0;
+      $.CGEventPost(0, $.CGEventCreateMouseEvent($(), 5, pt, boton)); // mover
+      delay(0.08);
+      const veces = a.doble ? 2 : 1;
+      for (let i = 1; i <= veces; i++) {
+        const ab = $.CGEventCreateMouseEvent($(), tAbajo, pt, boton);
+        const ar = $.CGEventCreateMouseEvent($(), tArriba, pt, boton);
+        $.CGEventSetIntegerValueField(ab, 1, i); // estado de clic (1 = simple, 2 = doble)
+        $.CGEventSetIntegerValueField(ar, 1, i);
+        $.CGEventPost(0, ab); $.CGEventPost(0, ar);
+        delay(0.07);
+      }
+      delay(0.5);
+      return out({});
+    }
+    case "teclear": {
+      const p = proc(a.pid);
+      alFrente(p);
+      pegar(String(a.texto || ""));
+      return out({});
     }
     case "tecla": {
       const p = proc(a.pid);
@@ -293,11 +339,29 @@ class EjecutorMac {
         const r = await this.jxa({ accion: "escribir", pid, ruta: i.ruta, texto: String(a.texto ?? ""), borrar: !!a.borrar });
         return { salida: `Escrito en [${a.ref}] «${i.nombre}».${r.valor != null ? ` Valor actual del campo: "${r.valor}".` : " Comprueba el resultado con leer_ventana."}` };
       }
+      case "muestra": {
+        const r = await this.jxa({ accion: "muestra", propio: this.propio }, 15000);
+        if (r.propia || !a.imagen || !r.pos || !r.tam) return { salida: "", ...r };
+        let estado = "granted";
+        try { estado = require("electron").systemPreferences.getMediaAccessStatus("screen"); } catch {}
+        if (estado !== "granted") return { salida: "", ...r };
+        try {
+          const fichero = require("path").join(require("os").tmpdir(), `droprag-muestra-${Date.now()}.jpg`);
+          const ejecutar = (cmd, args) => new Promise((ok, ko) => execFile(cmd, args, { timeout: 20000 }, (err) => (err ? ko(err) : ok())));
+          await ejecutar("screencapture", ["-x", "-t", "jpg", "-R", `${r.pos[0]},${r.pos[1]},${r.tam[0]},${r.tam[1]}`, fichero]);
+          await ejecutar("sips", ["-Z", "1400", fichero]).catch(() => {});
+          const fs = require("fs");
+          r.imagen = "data:image/jpeg;base64," + fs.readFileSync(fichero).toString("base64");
+          fs.unlink(fichero, () => {});
+        } catch {}
+        return { salida: "", ...r };
+      }
       case "ver_pantalla": {
         const pid = await this.asegurarObjetivo();
         let estado = "granted";
         try { estado = require("electron").systemPreferences.getMediaAccessStatus("screen"); } catch {}
         if (estado !== "granted") {
+          if (a.silencioso) return { salida: "" }; // captura automática: sin permiso, se sigue solo con texto
           try { require("electron").shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"); } catch {}
           return { salida: "Falta el permiso de Grabación de pantalla para ver capturas. Se han abierto los Ajustes: el usuario debe activar DropRAG Desktop (o Electron) en Privacidad y seguridad › Grabación de pantalla y volver a abrir la app. Mientras tanto, sigue con leer_ventana." };
         }
@@ -306,10 +370,30 @@ class EjecutorMac {
         const ejecutar = (cmd, args) => new Promise((ok, ko) => execFile(cmd, args, { timeout: 20000 }, (err) => (err ? ko(err) : ok())));
         await ejecutar("screencapture", ["-x", "-t", "jpg", "-R", `${b.pos[0]},${b.pos[1]},${b.tam[0]},${b.tam[1]}`, fichero]);
         await ejecutar("sips", ["-Z", "1600", fichero]).catch(() => {});
+        // Tamaño real de la imagen para convertir sus coordenadas en puntos de pantalla (clic_posicion)
+        const dims = await new Promise((ok) => execFile("sips", ["-g", "pixelWidth", "-g", "pixelHeight", fichero], (e, so) => ok(String(so || ""))));
+        const w = Number((dims.match(/pixelWidth:\s*(\d+)/) || [])[1]) || b.tam[0];
+        const h = Number((dims.match(/pixelHeight:\s*(\d+)/) || [])[1]) || b.tam[1];
+        this.captura = { pid, x: b.pos[0], y: b.pos[1], tw: b.tam[0], th: b.tam[1], w, h };
         const fs = require("fs");
         const imagen = "data:image/jpeg;base64," + fs.readFileSync(fichero).toString("base64");
         fs.unlink(fichero, () => {});
-        return { salida: `Captura de «${b.titulo}» adjunta a continuación.`, imagen };
+        return { salida: `Captura de «${b.titulo}» adjunta a continuación (${w}×${h} px). Si un elemento no tiene [ref], usa clic_posicion con las coordenadas de esta imagen.`, imagen };
+      }
+      case "clic_posicion": {
+        const pid = await this.asegurarObjetivo();
+        const c = this.captura;
+        if (!c) throw new Error("Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen.");
+        if (c.pid !== pid) throw new Error("La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla.");
+        const x = Number(a.x), y = Number(a.y);
+        if (!(x >= 0 && y >= 0 && x <= c.w && y <= c.h)) throw new Error(`Coordenadas fuera de la imagen (${c.w}×${c.h}).`);
+        await this.jxa({ accion: "clicxy", pid, x: c.x + (x * c.tw) / c.w, y: c.y + (y * c.th) / c.h, doble: !!a.doble, derecho: !!a.derecho });
+        return { salida: `${a.derecho ? "Clic derecho" : a.doble ? "Doble clic" : "Clic"} en (${x}, ${y}) de la captura.${await this.seguirFoco()} Mira el resultado con ver_pantalla.` };
+      }
+      case "teclear": {
+        const pid = await this.asegurarObjetivo();
+        await this.jxa({ accion: "teclear", pid, texto: String(a.texto || "") });
+        return { salida: `Escrito en el campo activo.${await this.seguirFoco()} Comprueba el resultado con ver_pantalla.` };
       }
       case "pulsar_tecla":
       case "desplazar": {

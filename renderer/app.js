@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// DropRAG Desktop — chat del agente
+// YouAI Operator — chat del agente
 // Bucle: envía la conversación a agenteNavegadorPaso (entorno "escritorio"),
 // ejecuta en el ordenador las acciones que devuelve y repite hasta terminar.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -165,7 +165,13 @@ const RUIDO = /^(Leyendo la ventana|Mirando las ventanas abiertas|Leyendo la pá
 function pasoVisible(p) { RUIDO.test(p) ? mostrarIndicador(p) : pintarPaso(p); }
 let ultimaImagen = null; // captura de ver_pantalla que hay que enseñar al modelo
 
+// Modo operador (sin nadie delante): las preguntas no bloquean, pasan a "Dudas"
+let desatendido = null;
+let ultimoResultado = { estado: "hecho" };
+class Duda extends Error { constructor(p) { super(p); this.pregunta = String(p || "¿Cómo sigo?"); } }
+
 async function ejecutarHerramienta(nombre, a) {
+  if (desatendido && (nombre === "confirmar_con_usuario" || nombre === "preguntar_usuario")) throw new Duda(a.pregunta);
   if (nombre === "confirmar_con_usuario") {
     if (siATodo) return "sí (el usuario ya dio permiso para toda la tarea)";
     pintarPaso("Pidiendo confirmación");
@@ -194,6 +200,7 @@ async function ejecutarHerramienta(nombre, a) {
   if (r.confirmar) {
     let ok = aprobacionPrevia;
     aprobacionPrevia = false;
+    if (!ok && desatendido) throw new Duda(`Necesito tu permiso para: ${r.confirmar}`);
     if (!ok) ok = await confirmarAccion(r.confirmar);
     if (!ok) return "El usuario NO ha permitido esta acción. No la repitas; pregunta qué prefiere o continúa con otra cosa.";
     r = await api.accion(nombre, a, { confirmado: true });
@@ -293,7 +300,11 @@ $("entrada").addEventListener("paste", (e) => {
 ["dragleave", "drop"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); if (t === "drop" || !e.relatedTarget) $("composer").classList.remove("arrastrando"); }));
 document.addEventListener("drop", (e) => { if (!$("chat").hidden) anadirImagenes([...(e.dataTransfer?.files || [])]); });
 
-async function hacerTarea(tarea, imagenes = []) {
+async function hacerTarea(tarea, imagenes = [], opc = {}) {
+  desatendido = opc.desatendido ? opc : null;
+  const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
+  ultimoResultado = { estado: "hecho" };
+  let dudaPendiente = null;
   parado = false;
   acciones = 0;
   proximoAviso = 30;
@@ -301,7 +312,8 @@ async function hacerTarea(tarea, imagenes = []) {
   aprobacionPrevia = false;
   $("enviar").hidden = true;
   $("parar").hidden = false;
-  pintarMensaje(tarea, "usuario", imagenes);
+  pintarMensaje(opc.mostrar || tarea, opc.mostrar ? "usuario operador" : "usuario", imagenes);
+  if (!convId) { convId = nuevoIdConv(); convTitulo = (tarea || "Tarea con imágenes").replace(/\s+/g, " ").slice(0, 70); }
   historial.push({
     role: "user",
     content: imagenes.length
@@ -311,15 +323,21 @@ async function hacerTarea(tarea, imagenes = []) {
   mostrarIndicador("Pensando…");
   try {
     for (let paso = 0; paso < CFG.maxPasos; paso++) {
-      if (parado) { pintarMensaje("Tarea parada.", "agente"); break; }
+      if (parado) {
+        if (dudaPendiente) {
+          ultimoResultado = { estado: "duda", pregunta: dudaPendiente };
+          pintarMensaje(`⏸️ **En pausa, esperando tu respuesta:** ${dudaPendiente}\n\nContéstala en el panel del Operador y sigo.`, "agente duda");
+        } else { ultimoResultado = { estado: "parado" }; pintarMensaje("Tarea parada.", "agente"); }
+        break;
+      }
       compactarHistorial();
       const r = await fetch(CFG.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
-        body: JSON.stringify({ input: historial, tarea, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
+        body: JSON.stringify({ input: historial, tarea, tareaId, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+      if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; throw err; }
       historial.push(...(d.output || []));
       ultimoLoteSalida = new Set(d.output || []);
 
@@ -331,14 +349,19 @@ async function hacerTarea(tarea, imagenes = []) {
       }
       if (acciones >= proximoAviso) {
         proximoAviso += 30;
-        const sigue = await preguntar(`Llevo ${acciones} acciones con esta tarea. ¿Sigo?`, true);
-        if (!/^sí/i.test(sigue)) { parado = true; quitarIndicador(); cerrarGrupoPasos(); pintarMensaje("Vale, paro aquí. Si quieres que siga, dímelo.", "agente"); break; }
+        if (desatendido) {
+          if (acciones >= 150) { dudaPendiente = `Llevo ${acciones} acciones con «${desatendido.regla || "la tarea"}». ¿Sigo?`; parado = true; }
+        } else {
+          const sigue = await preguntar(`Llevo ${acciones} acciones con esta tarea. ¿Sigo?`, true);
+          if (!/^sí/i.test(sigue)) { parado = true; quitarIndicador(); cerrarGrupoPasos(); pintarMensaje("Vale, paro aquí. Si quieres que siga, dímelo.", "agente"); break; }
+        }
       }
       if (d.seguir) continue;
       if (!d.llamadas || d.llamadas.length === 0) {
         quitarIndicador();
         cerrarGrupoPasos();
         pintarMensaje(d.texto || "(sin respuesta)", "agente");
+        ultimoResultado = { estado: "hecho", texto: d.texto || "" };
         if (acciones > 0) ofrecerGuardar();
         return;
       }
@@ -350,14 +373,17 @@ async function hacerTarea(tarea, imagenes = []) {
         let salida;
         acciones++;
         try { salida = await ejecutarHerramienta(ll.name, args); }
-        catch (e) { salida = `Error: ${e?.message || e}`; pintarPaso(`⚠️ ${salida}`); }
+        catch (e) {
+          if (e instanceof Duda) { dudaPendiente = e.pregunta; parado = true; salida = "En pausa: la pregunta se ha enviado al usuario. Su respuesta llegará en el próximo mensaje."; }
+          else { salida = `Error: ${e?.message || e}`; pintarPaso(`⚠️ ${salida}`); }
+        }
         historial.push({ type: "function_call_output", call_id: ll.call_id, output: String(salida).slice(0, 20000) });
         // ver_pantalla: la captura se enseña al modelo como imagen justo después
         if (ultimaImagen) {
           historial.push({
             role: "user",
             content: [
-              { type: "input_text", text: "(Captura de la ventana de trabajo que has pedido con ver_pantalla; no es un mensaje nuevo del usuario.)" },
+              { type: "input_text", text: "(Captura de la ventana de trabajo tras tu última acción. Mírala: lo que ves manda sobre el texto si no coinciden. No es un mensaje nuevo del usuario.)" },
               { type: "input_image", image_url: ultimaImagen },
             ],
           });
@@ -367,24 +393,253 @@ async function hacerTarea(tarea, imagenes = []) {
       // Si se paró a mitad, se cierran las llamadas sin respuesta para que el historial siga siendo válido
       if (parado) {
         const hechas = new Set(historial.filter((i) => i.type === "function_call_output").map((i) => i.call_id));
-        for (const ll of d.llamadas) if (!hechas.has(ll.call_id)) historial.push({ type: "function_call_output", call_id: ll.call_id, output: "Tarea parada por el usuario." });
+        for (const ll of d.llamadas) if (!hechas.has(ll.call_id)) historial.push({ type: "function_call_output", call_id: ll.call_id, output: dudaPendiente ? "En pausa hasta que el usuario conteste." : "Tarea parada por el usuario." });
       }
     }
+    if (!parado) ultimoResultado = { estado: "duda", pregunta: `He llegado al máximo de ${CFG.maxPasos} pasos. ¿Sigo?` };
     if (!parado) pintarMensaje(`He llegado al máximo de ${CFG.maxPasos} pasos. Dime "sigue" si quieres que continúe.`, "agente");
   } catch (e) {
-    pintarMensaje(`Error: ${e.message}`, "agente error");
+    ultimoResultado = { estado: "error", texto: e.message };
+    if (e.comprar) {
+      const m = pintarMensaje(`💳 ${e.message}`, "agente");
+      botonesEn(m, [["Ver planes", "principal", () => window.open("https://droprag.ai/desktop#precios")]]);
+    } else pintarMensaje(`Error: ${e.message}`, "agente error");
   } finally {
     quitarIndicador();
     cerrarGrupoPasos();
     api.finTarea().catch(() => {});
+    desatendido = null;
+    guardarConversacion();
     $("enviar").hidden = false;
     $("parar").hidden = true;
     $("entrada").focus();
   }
 }
 
+
+// ── MODO CHAT: el chat normal de DropRAG (como la web), sin tocar el ordenador ──
+const CHAT_ENDPOINT = "https://chatassistantstream-qxghxov5hq-ey.a.run.app";
+const PROYECTO = "droprag-4cb81";
+let modo = "agente";
+// Producto: operador (sin modo chat en la interfaz)
+
+function uidDeToken(t) {
+  try { return JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).user_id || null; } catch { return null; }
+}
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// El historial es uno solo para los dos modos: el chat recibe solo los mensajes de texto
+function textoDe(item) {
+  if (!item || (item.role !== "user" && item.role !== "assistant")) return null;
+  if (typeof item.content === "string") return item.content;
+  if (Array.isArray(item.content)) {
+    const t = item.content.filter((c) => c.type === "input_text" || c.type === "output_text").map((c) => c.text).join("\n");
+    return t || null;
+  }
+  return null;
+}
+function conversacionParaChat() {
+  return historial
+    .map((i) => ({ role: i.role, content: textoDe(i) }))
+    .filter((m) => m.content && !m.content.startsWith("(Captura de la ventana"))
+    .slice(-6);
+}
+
+async function leerStream(id, token) {
+  const r = await fetch(`https://firestore.googleapis.com/v1/projects/${PROYECTO}/databases/(default)/documents/streams/${encodeURIComponent(id)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!r.ok) return null;
+  const f = (await r.json()).fields || {};
+  return { content: f.content?.stringValue || "", status: f.status?.stringValue || "", error: f.error?.stringValue || "" };
+}
+
+async function chatear(texto, imagenes = []) {
+  parado = false;
+  $("enviar").hidden = true;
+  $("parar").hidden = false;
+  pintarMensaje(texto, "usuario", imagenes);
+  if (!convId) { convId = nuevoIdConv(); convTitulo = (texto || "Chat").replace(/\s+/g, " ").slice(0, 70); }
+  const conversation = conversacionParaChat();
+  historial.push({ role: "user", content: texto });
+  if (imagenes.length) pintarMensaje("En el modo Chat todavía no puedo mirar imágenes. Si necesitas que las mire, cambia arriba a **Agente**.", "agente");
+  mostrarIndicador("Pensando…");
+  let burbuja = null;
+  let respuesta = "";
+  try {
+    const token = await tokenValido();
+    const uid = uidDeToken(token);
+    if (!uid) throw new Error("Sesión no válida: vuelve a entrar");
+    const requestId = "esc_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    let terminado = false;
+    let fallo = null;
+    let respuestaFinal = "";
+    const peticion = fetch(CHAT_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        message: texto || "Hola",
+        userId: uid,
+        userName: "",
+        requestId,
+        conversation,
+        language: "es",
+        origen: "escritorio",
+        userTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }),
+    })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) fallo = d.details && r.status === 429 ? d.details : d.error || `Error ${r.status}`;
+        else if (d.respuesta) respuestaFinal = d.respuesta;
+      })
+      .catch((e) => { fallo = e.message; })
+      .finally(() => { terminado = true; });
+
+    // Se va leyendo la respuesta mientras se escribe (igual que en la web)
+    const pintar = (t) => {
+      if (!t || t === respuesta) return;
+      respuesta = t;
+      quitarIndicador();
+      if (!burbuja) burbuja = pintarMensaje(t, "agente");
+      else { burbuja.innerHTML = markdown(t); alFinal(); }
+    };
+    while (!terminado && !parado) {
+      await esperar(450);
+      const s = await leerStream(requestId, token).catch(() => null);
+      if (s) pintar(s.content);
+      if (s?.status === "done" || s?.status === "error") break;
+    }
+    await peticion;
+    if (parado) { pintarMensaje("Vale, paro.", "agente"); return; }
+    const fin = await leerStream(requestId, token).catch(() => null);
+    if (fin) pintar(fin.content);
+    if (respuestaFinal) pintar(respuestaFinal);
+    if (fallo && !respuesta) throw new Error(fallo);
+    if (fin?.status === "error" && !respuesta) throw new Error(fin.error || "No se pudo responder");
+    if (respuesta) historial.push({ role: "assistant", content: respuesta });
+  } catch (e) {
+    pintarMensaje(`Error: ${e.message}`, "agente error");
+  } finally {
+    quitarIndicador();
+    guardarConversacion();
+    $("enviar").hidden = false;
+    $("parar").hidden = true;
+    $("entrada").focus();
+  }
+}
+
+function ponerModo(m) {
+  modo = m === "chat" ? "chat" : "agente";
+  try { localStorage.setItem("modo", modo); } catch {}
+
+  document.body.dataset.modo = modo;
+  $("entrada").placeholder = modo === "chat"
+    ? "Pregunta lo que quieras: redactar, resumir, calcular, buscar en internet…"
+    : "Encárgale un trabajo: «pasa las facturas de esta carpeta al Excel»…";
+  const b = $("bienvenida");
+  if (b) {
+    b.querySelector("h1").textContent = "¿Qué trabajo le das a tu operador?";
+    b.querySelector(".sub").textContent = modo === "chat"
+      ? "El chat de DropRAG, como en la web: escribe, resume, calcula o busca en internet. Para que haga cosas en tus programas, cambia a Agente."
+      : "Dale un encargo o enséñale una tarea: la hace en tus programas y la comprueba. Y si se la dejas programada, trabaja solo.";
+  }
+}
+
+
+// ── HISTORIAL DE CONVERSACIONES ─────────────────────────────────────────────
+let convId = null;
+let convTitulo = "";
+let conversaciones = [];
+
+const nuevoIdConv = () => (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)).toLowerCase();
+function cuando(ms) {
+  const d = new Date(ms), hoy = new Date();
+  const mismoDia = d.toDateString() === hoy.toDateString();
+  const ayer = new Date(hoy - 864e5).toDateString() === d.toDateString();
+  const hora = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  return mismoDia ? `Hoy, ${hora}` : ayer ? `Ayer, ${hora}` : d.toLocaleDateString("es-ES", { day: "numeric", month: "short" }) + `, ${hora}`;
+}
+
+async function guardarConversacion() {
+  if (!convId || !historial.length) return;
+  // Las imágenes no se guardan (ocupan mucho): queda la nota de que se adjuntaron
+  const sinImagenes = historial.map((i) => {
+    if (i.role !== "user" || !Array.isArray(i.content)) return i;
+    const n = i.content.filter((c) => c.type === "input_image").length;
+    const t = i.content.filter((c) => c.type === "input_text").map((c) => c.text).join("\n");
+    return { role: "user", content: n ? `${t}\n[Se adjuntaron ${n} imagen(es).]` : t };
+  });
+  const copia = $("log").cloneNode(true);
+  copia.querySelectorAll(".guardar-tarea, .trabajando, .boton-permiso").forEach((x) => x.remove());
+  await api.convGuardar({ id: convId, titulo: convTitulo, historial: sinImagenes, html: copia.innerHTML }).catch(() => {});
+  cargarConversaciones();
+}
+
+async function cargarConversaciones() {
+  conversaciones = (await api.convListar().catch(() => [])) || [];
+  pintarConversaciones();
+}
+
+function filaConv(c) {
+  const b = document.createElement("button");
+  b.className = "conv";
+  b.dataset.abrirConv = c.id;
+  b.innerHTML = '<span class="ico violeta"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="info"><b></b><small></small></span><span class="borrar" title="Borrar">×</span>';
+  b.querySelector("b").textContent = c.titulo;
+  b.querySelector("small").textContent = cuando(c.actualizado);
+  b.querySelector(".borrar").dataset.borrarConv = c.id;
+  return b;
+}
+
+function pintarConversaciones() {
+  const lista = $("listaHistorial");
+  lista.innerHTML = "";
+  if (!conversaciones.length) lista.innerHTML = '<p class="vacia">Aún no hay conversaciones. Se guardan solas cuando el agente termina.</p>';
+  conversaciones.forEach((c) => lista.appendChild(filaConv(c)));
+  const rec = document.querySelector("#log .recientes");
+  if (rec) {
+    rec.hidden = conversaciones.length === 0;
+    const l = rec.querySelector(".lista-recientes");
+    l.innerHTML = "";
+    conversaciones.slice(0, 4).forEach((c) => l.appendChild(filaConv(c)));
+  }
+}
+
+async function abrirConversacion(id) {
+  if (!$("parar").hidden) return; // no mientras trabaja
+  const c = await api.convLeer(id);
+  if (!c) return;
+  const meta = conversaciones.find((x) => x.id === id);
+  convId = id;
+  convTitulo = meta?.titulo || "Conversación";
+  historial = c.historial || [];
+  $("log").innerHTML = c.html || "";
+  $("panelHistorial").hidden = true;
+  alFinal();
+  $("entrada").focus();
+}
+
+$("historialBtn").onclick = () => { $("panelHistorial").hidden = !$("panelHistorial").hidden; if (!$("panelHistorial").hidden) cargarConversaciones(); };
+$("cerrarHistorial").onclick = () => { $("panelHistorial").hidden = true; };
+document.addEventListener("click", async (e) => {
+  const borrar = e.target.closest("[data-borrar-conv]");
+  if (borrar) {
+    e.stopPropagation();
+    if (!confirm("¿Borrar esta conversación?")) return;
+    await api.convBorrar(borrar.dataset.borrarConv);
+    if (convId === borrar.dataset.borrarConv) convId = null;
+    return cargarConversaciones();
+  }
+  const abrir = e.target.closest("[data-abrir-conv]");
+  if (abrir) return abrirConversacion(abrir.dataset.abrirConv);
+  if (e.target.closest("[data-ver-historial]")) { $("panelHistorial").hidden = false; cargarConversaciones(); return; }
+  // Clic fuera del panel: se cierra
+  if (!$("panelHistorial").hidden && !e.target.closest("#panelHistorial") && !e.target.closest("#historialBtn")) $("panelHistorial").hidden = true;
+});
+
 // ── PERMISO DE ACCESIBILIDAD (Mac): botón que abre directamente los Ajustes ──
-function avisoAccesibilidad(nombreApp = "DropRAG Desktop") {
+function avisoAccesibilidad(nombreApp = "YouAI Operator") {
   if (document.querySelector(".aviso-permiso")) return;
   const div = pintarMensaje(
     `**Falta un permiso para que pueda usar tus programas.**\n` +
@@ -417,6 +672,8 @@ api.navegadorEstado().then(pintarChrome).catch(() => {});
 // ── TAREAS GUARDADAS (memoria del agente) ───────────────────────────────────
 let tareas = [];
 let editandoId = null;
+let editandoExtra = {}; // programas y nº de ejemplos que vienen de "Enséñame"
+let mejorandoId = null;  // "Otro ejemplo": la grabación se fusiona con lo ya aprendido
 
 async function apiTareas(op, datos = {}) {
   const url = CFG.endpoint.replace(/agenteNavegadorPaso$/, "agenteTareas");
@@ -443,9 +700,10 @@ function pintarTareas() {
   for (const t of tareas) {
     const fila = document.createElement("div");
     fila.className = "tarea";
-    fila.innerHTML = '<span class="ico"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><div class="info" title="Ver o editar"><b></b><small></small></div><button class="principal lanzar">Hacer</button>';
+    fila.innerHTML = '<span class="ico"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><div class="info" title="Ver o editar"><b></b><small></small></div><button class="sec ejemplo" title="Enséñame otro ejemplo de esto: cuantos más casos vea, mejor lo hace">+ Ejemplo</button><button class="principal lanzar">Hacer</button>';
     fila.querySelector("b").textContent = t.nombre;
-    fila.querySelector("small").textContent = String(t.instrucciones || "").replace(/\s+/g, " ").slice(0, 90);
+    fila.querySelector("small").textContent = (t.ejemplos > 1 ? `${t.ejemplos} ejemplos · ` : "") + String(t.instrucciones || "").replace(/[*#]/g, "").replace(/\s+/g, " ").slice(0, 90);
+    fila.querySelector(".ejemplo").dataset.otroEjemplo = t.id;
     fila.querySelector(".info").dataset.editar = t.id;
     fila.querySelector(".lanzar").dataset.lanzar = t.id;
     lista.appendChild(fila);
@@ -454,7 +712,8 @@ function pintarTareas() {
 
 function abrirEditor(t) {
   editandoId = t?.id || null;
-  $("editorTitulo").textContent = editandoId ? "Editar tarea" : "Guardar como tarea";
+  editandoExtra = { programas: t?.programas, ejemplos: t?.ejemplos };
+  $("editorTitulo").textContent = t?.ejemplos > 1 ? `Lo aprendido con ${t.ejemplos} ejemplos` : editandoId ? "Editar lo aprendido" : "Guardar lo aprendido";
   $("tareaNombre").value = t?.nombre || "";
   $("tareaInstrucciones").value = t?.instrucciones || "";
   $("tareaBorrar").hidden = !editandoId;
@@ -491,12 +750,12 @@ $("tareaGuardar").onclick = async () => {
   if (!nombre || !instrucciones) { $("tareaError").textContent = "Pon un nombre y las instrucciones."; $("tareaError").hidden = false; return; }
   $("tareaGuardar").disabled = true;
   try {
-    await apiTareas("guardar", { id: editandoId || undefined, nombre, instrucciones });
+    await apiTareas("guardar", { id: editandoId || undefined, nombre, instrucciones, programas: editandoExtra.programas, ejemplos: editandoExtra.ejemplos });
     const nueva = !editandoId;
     cerrarEditor();
     await cargarTareas();
     if (!document.querySelector("#log .lista-tareas")) {
-      pintarMensaje(`✓ ${nueva ? "Tarea guardada" : "Tarea actualizada"}: **${nombre}**. La próxima vez basta con pedírmela por su nombre.`, "agente");
+      pintarMensaje(`✓ ${nueva ? "Aprendido" : "Actualizado"}: **${nombre}**. Lo usaré en esta tarea y en cualquier otra parecida. Cuantos más ejemplos me enseñes (botón **+ Ejemplo**), mejor lo haré.`, "agente");
     }
   } catch (e) {
     $("tareaError").textContent = e.message;
@@ -510,6 +769,56 @@ $("tareaBorrar").onclick = async () => {
   if (!editandoId || !confirm("¿Borrar esta tarea guardada? No se puede deshacer.")) return;
   try { await apiTareas("borrar", { id: editandoId }); cerrarEditor(); await cargarTareas(); }
   catch (e) { $("tareaError").textContent = e.message; $("tareaError").hidden = false; }
+};
+
+// ── MODO "ENSÉÑAME" ─────────────────────────────────────────────────────────
+let relojGrabacion = null;
+function empezarGrabacion(idMejorar = null) {
+  if (!$("parar").hidden || !$("grabando").hidden) return;
+  mejorandoId = idMejorar;
+  const t = tareas.find((x) => x.id === idMejorar);
+  $("grabandoNota").placeholder = t
+    ? `Otro ejemplo de «${t.nombre}». (Opcional) ¿Qué cambia esta vez? p. ej. «ahora es una factura de venta»`
+    : "(Opcional) Explica en una frase qué estás haciendo, p. ej. «Contabilizo las facturas de compra del mes»";
+  api.grabarEmpezar();
+  const inicio = Date.now();
+  $("grabandoNota").value = "";
+  $("grabandoPasos").textContent = "0 pasos";
+  $("grabando").hidden = false;
+  clearInterval(relojGrabacion);
+  relojGrabacion = setInterval(() => {
+    const s = Math.round((Date.now() - inicio) / 1000);
+    $("grabandoTiempo").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }, 1000);
+}
+api.alGrabar((e) => {
+  if (e.pasos != null) $("grabandoPasos").textContent = `${e.pasos} ${e.pasos === 1 ? "paso" : "pasos"}`;
+  if (e.limite) $("grabandoTerminar").click();
+});
+$("grabandoCancelar").onclick = async () => {
+  clearInterval(relojGrabacion);
+  await api.grabarTerminar(true);
+  $("grabando").hidden = true;
+};
+$("grabandoTerminar").onclick = async () => {
+  clearInterval(relojGrabacion);
+  const nota = $("grabandoNota").value.trim();
+  const g = await api.grabarTerminar(false);
+  $("grabando").hidden = true;
+  if (!g || !g.eventos.length) {
+    pintarMensaje("No he visto ningún paso en otros programas. Pulsa **Enséñame**, cambia al programa y haz la tarea; luego vuelve y pulsa Terminar.", "agente");
+    return;
+  }
+  mostrarIndicador(mejorandoId ? "Aprendiendo de este nuevo ejemplo…" : "Entendiendo lo que has hecho…");
+  try {
+    const t = await apiTareas("desdeGrabacion", { eventos: g.eventos, imagenes: g.imagenes, nota, segundos: g.segundos, mejorarId: mejorandoId || undefined });
+    mejorandoId = null;
+    quitarIndicador();
+    abrirEditor(t);
+  } catch (err) {
+    quitarIndicador();
+    pintarMensaje(`No he podido crear la tarea a partir de la grabación: ${err.message}`, "agente error");
+  }
 };
 
 // Clics en la portada: lanzar, editar o crear tareas
@@ -529,6 +838,9 @@ $("log").addEventListener("click", (e) => {
   const editar = e.target.closest("[data-editar]");
   if (editar) { abrirEditor(tareas.find((x) => x.id === editar.dataset.editar)); return; }
   if (e.target.closest("[data-crear-tarea]")) abrirEditor(null);
+  if (e.target.closest("[data-ensename]")) empezarGrabacion();
+  const ej = e.target.closest("[data-otro-ejemplo]");
+  if (ej) empezarGrabacion(ej.dataset.otroEjemplo);
 });
 
 // ── ARRANQUE ────────────────────────────────────────────────────────────────
@@ -538,7 +850,9 @@ async function mostrarVista() {
   $("chat").hidden = !s;
   $("salir").hidden = !s;
   $("nueva").hidden = !s;
-  if (s) cargarTareas();
+  $("historialBtn").hidden = !s;
+  $("operadorBtn").hidden = !s;
+  if (s) { cargarTareas(); cargarConversaciones(); refrescarOperador(); }
 }
 
 $("formLogin").onsubmit = async (e) => {
@@ -579,12 +893,15 @@ $("salir").onclick =async () => { await api.sesionBorrar(); historial = []; awai
 function ponerBienvenida() {
   $("log").innerHTML = "";
   $("log").appendChild($("tplBienvenida").content.cloneNode(true));
+  if (typeof ponerModo === "function") ponerModo(modo);
 }
 $("nueva").onclick = () => {
   if (!$("parar").hidden) return;
   historial = [];
+  convId = null;
   ponerBienvenida();
   pintarTareas();
+  pintarConversaciones();
   $("entrada").focus();
 };
 // Las tarjetas de sugerencias rellenan la caja de texto (el usuario la revisa y envía)
@@ -604,7 +921,8 @@ $("enviar").onclick = () => {
   pintarAdjuntos();
   $("entrada").value = "";
   $("entrada").style.height = "auto";
-  hacerTarea(t, imagenes);
+  if (modo === "chat") chatear(t, imagenes);
+  else hacerTarea(t, imagenes);
 };
 $("entrada").addEventListener("input", () => {
   const e = $("entrada"); e.style.height = "auto"; e.style.height = Math.min(e.scrollHeight, 180) + "px";
@@ -625,3 +943,319 @@ $("encima").onchange = () => api.encima($("encima").checked);
     pintarMensaje("Aviso: este ordenador no es Windows ni Mac. El control de programas solo funciona en Windows y Mac.", "agente");
   }
 })();
+
+// Enséñame también desde la barra de escribir (siempre a mano, no solo en la portada)
+$("composer").addEventListener("click", (e) => {
+  if (e.target.closest("[data-ensename]") && $("parar").hidden) empezarGrabacion();
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 🤖 OPERADOR: el agente trabaja solo cuando llega un archivo, a una hora o cada X minutos.
+// Lo que no sabe o necesita permiso lo deja en "Dudas" y te avisa.
+// ═══════════════════════════════════════════════════════════════════════════
+let opEstado = null;
+let opOcupado = false;
+let opEditando = null;
+const PLANTILLAS = {
+  facturas: { nombre: "Contabilizar facturas nuevas", tipo: "carpeta", instrucciones: "Abre el archivo nuevo. Si es una factura, contabilízala en el programa de contabilidad como te enseñé y muévela a una subcarpeta «Contabilizadas». Si no es una factura o falta algún dato, pregúntame." },
+  correo: { nombre: "Revisar el correo", tipo: "intervalo", cadaMin: 30, instrucciones: "Abre el correo y mira los mensajes nuevos sin leer. Si alguno trae una factura en PDF, guárdala en la carpeta Facturas del Escritorio. No contestes ni borres ningún correo." },
+  "mañana": { nombre: "Revisión de cada mañana", tipo: "horario", hora: "09:00", instrucciones: "Revisa el registro de entrada de hoy y prepárame un resumen con lo que hay pendiente." },
+};
+const ESTADOS = { hecho: "Hecho", duda: "Esperando tu respuesta", error: "Error", trabajando: "Trabajando…", "en cola": "En cola", parado: "Parado" };
+const hora = (ms) => new Date(ms).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+const textoNodo = (tag, txt, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = txt; return e; };
+
+async function refrescarOperador() {
+  opEstado = await api.opEstado().catch(() => null);
+  if (!opEstado) return;
+  $("opActivo").checked = !!opEstado.activo;
+  $("opActivoTxt").textContent = opEstado.activo ? "Encendido: trabajando solo" : "Apagado";
+  $("opParteHora").value = opEstado.parteHora || "";
+  const dudas = opEstado.registro.filter((e) => e.estado === "duda");
+  $("operadorBadge").hidden = !dudas.length;
+  $("operadorBadge").textContent = dudas.length;
+  $("opDudasCaja").hidden = !dudas.length;
+  $("opDudasN").textContent = dudas.length;
+
+  // Dudas
+  const cd = $("opDudas"); cd.innerHTML = "";
+  for (const e of dudas.slice().reverse()) {
+    const d = document.createElement("div"); d.className = "duda-op";
+    const info = document.createElement("div"); info.className = "info";
+    info.appendChild(textoNodo("b", e.pregunta || "¿Cómo sigo?"));
+    info.appendChild(textoNodo("small", `${e.regla} · ${hora(e.fecha)}`));
+    const ta = document.createElement("textarea"); ta.rows = 2; ta.placeholder = "Tu respuesta (p. ej. «sí», «usa la cuenta 627», «sáltatela»)";
+    const bs = document.createElement("div"); bs.className = "botones";
+    const si = textoNodo("button", "Responder y seguir", "principal"); si.type = "button";
+    const ver = textoNodo("button", "Ver", "sec"); ver.type = "button";
+    const no = textoNodo("button", "Descartar", "sec"); no.type = "button";
+    si.onclick = () => { if (ta.value.trim()) responderDuda(e, ta.value.trim()); else ta.focus(); };
+    ver.onclick = () => { $("panelOperador").hidden = true; if (e.convId) abrirConversacion(e.convId); };
+    no.onclick = async () => { await api.opAnotar({ id: e.id, estado: "parado", resumen: "Descartada por el usuario" }); refrescarOperador(); };
+    bs.append(si, ver, no);
+    d.append(info, ta, bs);
+    cd.appendChild(d);
+  }
+
+  // Reglas
+  const cr = $("opReglas"); cr.innerHTML = "";
+  if (!opEstado.reglas.length) cr.appendChild(textoNodo("p", "Aún no hace nada solo. Empieza con una plantilla de arriba.", "vacia-op"));
+  for (const r of opEstado.reglas) {
+    const d = document.createElement("div"); d.className = "regla" + (r.activa ? "" : " off");
+    const info = document.createElement("div"); info.className = "info";
+    info.appendChild(textoNodo("b", r.nombre));
+    const cuando = r.tipo === "carpeta" ? `Cuando llega un archivo a ${r.carpeta}` : r.tipo === "horario" ? `Cada día a las ${r.hora}` : `Cada ${r.cadaMin} min`;
+    info.appendChild(textoNodo("small", cuando + (r.tipo !== "carpeta" && r.laborables ? " · de lunes a viernes" : "")));
+    const ed = textoNodo("button", "Editar", "enlace"); ed.type = "button"; ed.onclick = () => abrirFormOp(r);
+    const on = textoNodo("button", r.activa ? "Pausar" : "Activar", "enlace"); on.type = "button";
+    on.onclick = async () => { await api.opRegla({ ...r, activa: !r.activa }).catch((x) => alert(x.message)); refrescarOperador(); };
+    const bo = textoNodo("button", "Borrar", "enlace peligro-texto"); bo.type = "button";
+    bo.onclick = async () => { if (confirm(`¿Borrar «${r.nombre}»?`)) { await api.opBorrar(r.id); refrescarOperador(); } };
+    d.append(info, ed, on, bo);
+    cr.appendChild(d);
+  }
+
+  // Hoy
+  const hoy = new Date().toDateString();
+  const ev = opEstado.registro.filter((e) => new Date(e.fecha).toDateString() === hoy).slice(-30).reverse();
+  const ch = $("opHoy"); ch.innerHTML = "";
+  if (!ev.length) ch.appendChild(textoNodo("p", "Hoy todavía no ha hecho nada.", "vacia-op"));
+  for (const e of ev) {
+    const d = document.createElement("div"); d.className = "evento " + String(e.estado || "").replace(/\s+/g, "-");
+    d.appendChild(textoNodo("span", "", "punto"));
+    const info = document.createElement("div"); info.className = "info";
+    info.appendChild(textoNodo("b", `${hora(e.fecha)} · ${e.regla}`));
+    info.appendChild(textoNodo("small", `${ESTADOS[e.estado] || e.estado}${e.resumen ? ` — ${e.resumen.replace(/[*#]/g, "").slice(0, 140)}` : e.motivo ? ` — ${e.motivo}` : ""}`));
+    d.appendChild(info);
+    if (e.convId) { d.style.cursor = "pointer"; d.onclick = () => { $("panelOperador").hidden = true; abrirConversacion(e.convId); }; }
+    ch.appendChild(d);
+  }
+}
+
+function abrirFormOp(r) {
+  opEditando = r?.id || null;
+  $("opForm").hidden = false;
+  $("opNombre").value = r?.nombre || "";
+  $("opTipo").value = r?.tipo || "carpeta";
+  $("opCarpeta").value = r?.carpeta || "";
+  $("opHora").value = r?.hora || "09:00";
+  $("opCada").value = r?.cadaMin || 30;
+  $("opLaborables").checked = r?.laborables !== false;
+  $("opInstr").value = r?.instrucciones || "";
+  $("opError").hidden = true;
+  tipoOp();
+  $("opNombre").focus();
+}
+function tipoOp() {
+  const t = $("opTipo").value;
+  $("opCampoCarpeta").hidden = t !== "carpeta";
+  $("opCampoHora").hidden = t !== "horario";
+  $("opCampoCada").hidden = t !== "intervalo";
+  $("opLaborables").parentElement.hidden = t === "carpeta";
+}
+$("opTipo").onchange = tipoOp;
+$("opNueva").onclick = () => abrirFormOp(null);
+$("opCancelar").onclick = () => { $("opForm").hidden = true; opEditando = null; };
+$("opElegir").onclick = async () => { const c = await api.opElegirCarpeta(); if (c) $("opCarpeta").value = c; };
+$("opPlantillas").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-plantilla]");
+  if (b) abrirFormOp(PLANTILLAS[b.dataset.plantilla]);
+});
+$("opForm").onsubmit = async (e) => {
+  e.preventDefault();
+  $("opError").hidden = true;
+  const viejo = opEstado?.reglas.find((x) => x.id === opEditando) || {};
+  try {
+    await api.opRegla({
+      ...viejo, id: opEditando || undefined, nombre: $("opNombre").value, tipo: $("opTipo").value, carpeta: $("opCarpeta").value,
+      hora: $("opHora").value, cadaMin: $("opCada").value, laborables: $("opLaborables").checked, instrucciones: $("opInstr").value,
+    });
+    $("opForm").hidden = true; opEditando = null;
+    if (!opEstado?.activo) { await api.opActivar(true); }
+    refrescarOperador();
+  } catch (err) {
+    $("opError").textContent = String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+    $("opError").hidden = false;
+  }
+};
+$("opActivo").onchange = async () => { await api.opActivar($("opActivo").checked); refrescarOperador(); siguienteOperador(); };
+$("opParteHora").onchange = () => api.opParteHora($("opParteHora").value);
+$("opVerParte").onclick = async () => { $("panelOperador").hidden = true; pintarParte(await api.opParte()); };
+$("operadorBtn").onclick = () => { $("panelOperador").hidden = !$("panelOperador").hidden; if (!$("panelOperador").hidden) refrescarOperador(); };
+$("cerrarOperador").onclick = () => { $("panelOperador").hidden = true; };
+
+function pintarParte(p) {
+  if (!p) return;
+  const l = (xs) => xs.slice(0, 15).map((e) => `- ${hora(e.fecha)} · **${e.regla}**${e.resumen ? `: ${e.resumen.replace(/\n+/g, " ").slice(0, 160)}` : ""}`).join("\n");
+  pintarMensaje(
+    `📋 **Parte del día** (${new Date().toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" })})\n\n` +
+    `**Hecho: ${p.hechas.length}**\n${l(p.hechas) || "- Nada todavía"}\n\n` +
+    (p.dudas.length ? `**Esperando tu respuesta: ${p.dudas.length}**\n${p.dudas.slice(0, 15).map((e) => `- **${e.regla}**: ${e.pregunta}`).join("\n")}\n\n` : "") +
+    (p.errores.length ? `**Con error: ${p.errores.length}**\n${l(p.errores)}` : ""),
+    "agente"
+  );
+}
+
+// Coge la siguiente tarea de la cola cuando la app está libre
+function appLibre() { return $("parar").hidden && $("grabando").hidden && $("pregunta").hidden && $("editorTarea").hidden && !$("chat").hidden; }
+async function siguienteOperador() {
+  if (opOcupado || !opEstado?.activo || !appLibre()) return;
+  const t = await api.opSiguiente().catch(() => null);
+  if (!t) return;
+  opOcupado = true;
+  try {
+    if (modo !== "agente") ponerModo("agente");
+    historial = []; convId = nuevoIdConv(); convTitulo = `🤖 ${t.regla}`;
+    $("log").innerHTML = "";
+    await api.opAnotar({ id: t.id, estado: "trabajando", convId });
+    refrescarOperador();
+    const texto = `[Tarea automática del operador «${t.regla}». Motivo: ${t.motivo}]\n\n${t.instrucciones}\n\n` +
+      `(Trabajas sin nadie delante. Si te falta un dato, algo no encaja con lo que te enseñaron o necesitas permiso para enviar, pagar o borrar, pregúntalo con preguntar_usuario o confirmar_con_usuario: la tarea quedará en pausa hasta que el usuario conteste. No adivines.)`;
+    await hacerTarea(texto, [], { desatendido: true, regla: t.regla, mostrar: `🤖 ${t.regla} · ${t.motivo}` });
+    const r = ultimoResultado;
+    await api.opAnotar({ id: t.id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
+    if (r.estado === "duda") api.opAviso(`Tengo una duda · ${t.regla}`, r.pregunta);
+    if (r.estado === "error") api.opAviso(`No he podido · ${t.regla}`, r.texto);
+  } finally {
+    opOcupado = false;
+    refrescarOperador();
+    setTimeout(siguienteOperador, 1500);
+  }
+}
+
+// Contestas una duda: retoma esa conversación justo donde se quedó
+async function responderDuda(e, respuesta) {
+  if (!$("parar").hidden || opOcupado) { alert("Espera a que termine la tarea en curso."); return; }
+  opOcupado = true;
+  try {
+    $("panelOperador").hidden = true;
+    if (modo !== "agente") ponerModo("agente");
+    if (e.convId) await abrirConversacion(e.convId);
+    else { historial = []; convId = nuevoIdConv(); convTitulo = `🤖 ${e.regla}`; $("log").innerHTML = ""; }
+    await api.opAnotar({ id: e.id, estado: "trabajando", convId });
+    await hacerTarea(`Respuesta a tu pregunta «${e.pregunta}»: ${respuesta}\n\nSigue con la tarea donde la dejaste.`, [], { desatendido: true, regla: e.regla, mostrar: respuesta });
+    const r = ultimoResultado;
+    await api.opAnotar({ id: e.id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
+  } finally {
+    opOcupado = false;
+    refrescarOperador();
+    setTimeout(siguienteOperador, 1500);
+  }
+}
+
+api.alOperador((ev) => {
+  if (ev.tipo === "hay") siguienteOperador();
+  if (ev.tipo === "parte" && appLibre()) pintarParte(ev.parte);
+  if (ev.tipo === "aviso") pintarMensaje(`⚠️ ${ev.texto}`, "agente error");
+});
+setInterval(siguienteOperador, 5000);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 🎙️ DICTADO: pulsa el micro, habla y vuelve a pulsar. Solo graba mientras está en rojo.
+// ═══════════════════════════════════════════════════════════════════════════
+let grabadora = null;
+let trozos = [];
+let corteMicro = null;
+async function empezarDictado() {
+  if (!(await api.microPermiso())) { pintarMensaje("No tengo permiso para el micrófono. Actívalo en Ajustes del Sistema › Privacidad y seguridad › Micrófono.", "agente error"); return; }
+  let flujo;
+  try { flujo = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { pintarMensaje("No he podido abrir el micrófono.", "agente error"); return; }
+  const tipo = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+  grabadora = new MediaRecorder(flujo, tipo ? { mimeType: tipo } : undefined);
+  trozos = [];
+  grabadora.ondataavailable = (e) => { if (e.data.size) trozos.push(e.data); };
+  grabadora.onstop = async () => {
+    flujo.getTracks().forEach((t) => t.stop());
+    $("micro").classList.remove("grabando");
+    clearTimeout(corteMicro);
+    const blob = new Blob(trozos, { type: grabadora?.mimeType || "audio/webm" });
+    grabadora = null;
+    if (blob.size < 1500) return;
+    $("micro").disabled = true;
+    const antes = $("entrada").placeholder;
+    $("entrada").placeholder = "Transcribiendo…";
+    try {
+      const b64 = await new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = mal; r.readAsDataURL(blob); });
+      const url = CFG.endpoint.replace(/agenteNavegadorPaso$/, "agenteDictado");
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` }, body: JSON.stringify({ audio: b64, mime: blob.type }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+      const e = $("entrada");
+      e.value = (e.value ? e.value.trimEnd() + " " : "") + (d.texto || "");
+      e.dispatchEvent(new Event("input"));
+      e.focus();
+    } catch (err) {
+      pintarMensaje(`No he podido transcribir: ${err.message}`, "agente error");
+    } finally {
+      $("micro").disabled = false;
+      $("entrada").placeholder = antes;
+    }
+  };
+  grabadora.start(1000);
+  $("micro").classList.add("grabando");
+  corteMicro = setTimeout(() => grabadora?.state === "recording" && grabadora.stop(), 120000); // máx. 2 minutos
+}
+$("micro").onclick = () => { if (grabadora?.state === "recording") grabadora.stop(); else empezarDictado(); };
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ⚡ PRUEBA EN 2 MINUTOS: 5 facturas de ejemplo → Excel → operador que salta solo
+// ═══════════════════════════════════════════════════════════════════════════
+function botonesEn(div, lista) {
+  const fila = document.createElement("div");
+  fila.className = "demo-botones";
+  for (const [texto, clase, accion] of lista) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = clase; b.textContent = texto;
+    b.onclick = () => { fila.querySelectorAll("button").forEach((x) => (x.disabled = true)); accion(); };
+    fila.appendChild(b);
+  }
+  div.appendChild(fila);
+  alFinal();
+}
+
+async function pruebaRapida() {
+  if (!$("parar").hidden || opOcupado) return;
+  let d;
+  try { d = await api.demoPreparar(); } catch (e) { pintarMensaje(`No he podido preparar la prueba: ${e.message}`, "agente error"); return; }
+  ponerModo("agente");
+  historial = []; convId = null; $("log").innerHTML = "";
+  pintarMensaje("⚡ **Prueba en 2 minutos**\n\nHe dejado 5 facturas de ejemplo en *Documentos › DropRAG Prueba › Facturas*. Ahora las leo una a una y las paso a un Excel. Mira cómo trabaja 👇", "agente");
+  await hacerTarea(
+    `Lee con leer_archivo las facturas PDF de la carpeta «${d.carpeta}» (son 5). Crea con crear_excel el archivo «${d.excel}» (modo "nuevo", hoja "Facturas") con las columnas Fecha, Proveedor, NIF, Nº factura, Concepto, Base, IVA, Total: una fila por factura, con totales en Base, IVA y Total. Comprueba que la suma de los totales cuadra con los PDF, abre el Excel con abrir_programa para que lo vea y dime en dos frases qué has hecho y cuánto suman.`,
+    [], { mostrar: "Pasa las 5 facturas de la carpeta a un Excel" }
+  );
+  if (ultimoResultado.estado !== "hecho") return;
+  const m = pintarMensaje("**¿Y si llegan más facturas?** Conviértelo en **operador**: vigilo esa carpeta y cada factura nueva la añado al Excel yo solo, sin que me lo pidas.", "agente");
+  botonesEn(m, [
+    ["🤖 Conviértelo en operador", "principal", () => activarOperadorDemo(d)],
+    ["Abrir la carpeta", "sec", () => api.demoAbrir(d.raiz)],
+  ]);
+}
+
+async function activarOperadorDemo(d) {
+  try {
+    const est = await api.opEstado();
+    const ya = est.reglas.find((r) => r.carpeta === d.carpeta);
+    await api.opRegla({
+      ...(ya || {}),
+      nombre: "Facturas de prueba → Excel",
+      tipo: "carpeta",
+      carpeta: d.carpeta,
+      activa: true,
+      instrucciones: `Lee la factura nueva con leer_archivo y añádela con crear_excel (modo "añadir", hoja "Facturas") al archivo «${d.excel}», con las mismas columnas: Fecha, Proveedor, NIF, Nº factura, Concepto, Base, IVA, Total. Si no es una factura, no la añadas y dímelo. No toques nada más.`,
+    });
+    await api.opActivar(true);
+    await refrescarOperador();
+  } catch (e) {
+    pintarMensaje(`No he podido activar el operador: ${String(e.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, "")}`, "agente error");
+    return;
+  }
+  const m = pintarMensaje("✅ **Operador encendido.** Estoy vigilando la carpeta de facturas.\n\nAhora haz como si te llegara una factura por correo: pulsa el botón (o arrastra tú cualquier PDF a la carpeta) y mira cómo salto solo.", "agente");
+  botonesEn(m, [["📄 Suelta una factura nueva", "principal", async () => {
+    const ruta = await api.demoOtraFactura();
+    pintarMensaje(`He dejado *${ruta.split(/[\\/]/).pop()}* en la carpeta. En unos segundos el operador la detecta y la añade al Excel él solo…`, "agente");
+  }]]);
+}
+
+$("log").addEventListener("click", (e) => { if (e.target.closest("[data-prueba]")) pruebaRapida(); });

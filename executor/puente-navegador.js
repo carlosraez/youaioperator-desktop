@@ -11,8 +11,11 @@ const { WebSocketServer } = require("ws");
 const { EventEmitter } = require("events");
 
 const PUERTO = 47821;
-const ID_EXTENSION = "mnejienbgpillhlkdidccikkfnlkjokg";
-const ORIGEN = `chrome-extension://${ID_EXTENSION}`;
+// ID de desarrollo (extensión cargada a mano) + ID que asigne la Chrome Web Store (config.js → idsExtension)
+let extra = [];
+try { extra = require("../config").idsExtension || []; } catch {}
+const IDS_EXTENSION = ["mnejienbgpillhlkdidccikkfnlkjokg", ...extra].filter((x) => /^[a-p]{32}$/.test(x));
+const ORIGENES = new Set(IDS_EXTENSION.map((id) => `chrome-extension://${id}`));
 
 class PuenteNavegador extends EventEmitter {
   // cuenta: { token: () => Promise<string>, uid: (idToken) => Promise<string> }
@@ -32,7 +35,7 @@ class PuenteNavegador extends EventEmitter {
       this.servidor = new WebSocketServer({
         host: "127.0.0.1",
         port: PUERTO,
-        verifyClient: ({ origin }) => origin === ORIGEN,
+        verifyClient: ({ origin }) => ORIGENES.has(origin),
       });
     } catch (e) {
       console.error("[puente] no se pudo abrir el puerto", e);
@@ -129,4 +132,4 @@ class PuenteNavegador extends EventEmitter {
   }
 }
 
-module.exports = { PuenteNavegador, PUERTO, ID_EXTENSION };
+module.exports = { PuenteNavegador, PUERTO, ID_EXTENSION: IDS_EXTENSION[0], IDS_EXTENSION };

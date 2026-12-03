@@ -62,31 +62,49 @@ async function listar(ruta) {
   return lineas.join("\n");
 }
 
-async function buscar(carpeta, texto) {
-  const raiz = resolver(carpeta);
-  const q = String(texto || "").toLowerCase().trim();
+const normalizar = (s) => String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const escaparRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Por defecto busca la PALABRA al principio de un trozo del nombre: "asp" encuentra "Presupuesto_ASP96.pdf"
+// pero no "areasprod.ts". Con parcial=true busca el texto en cualquier sitio.
+async function buscar(carpeta, texto, parcial) {
+  const c = normalizar(String(carpeta || "").trim());
+  const raices = ["habituales", "todas", "todo", ""].includes(c)
+    ? [getPath("desktop"), getPath("downloads"), getPath("documents")]
+    : [resolver(carpeta)];
+  const q = normalizar(String(texto || "").trim());
   if (!q) throw new Error("Falta el texto a buscar.");
+  const re = parcial ? new RegExp(escaparRe(q)) : new RegExp(`(^|[^a-z0-9])${escaparRe(q)}`);
   const res = [];
+  const vistos = new Set();
   const recorrer = async (dir, prof) => {
     if (prof > 4 || res.length >= 200) return;
     let items = [];
     try { items = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const i of items) {
-      if (i.name.startsWith(".")) continue;
+      if (i.name.startsWith(".") || i.name === "node_modules") continue;
       const p = path.join(dir, i.name);
-      if (i.name.toLowerCase().includes(q)) res.push(`${i.isDirectory() ? "📁" : "📄"} ${p}`);
-      if (i.isDirectory()) await recorrer(p, prof + 1);
+      if (vistos.has(p)) continue;
+      vistos.add(p);
+      if (re.test(normalizar(i.name))) res.push(`${i.isDirectory() ? "📁" : "📄"} ${p}`);
+      else if (i.isDirectory()) await recorrer(p, prof + 1); // si la carpeta ya coincide, no se repite su contenido
       if (res.length >= 200) return;
     }
   };
-  await recorrer(raiz, 0);
-  return res.length ? `Encontrados ${res.length}${res.length >= 200 ? "+" : ""} en ${raiz}:\n${res.join("\n")}` : `No hay nada que contenga «${texto}» en ${raiz}.`;
+  for (const r of raices) await recorrer(r, 0);
+  const donde = raices.join(", ");
+  return res.length
+    ? `Encontrados ${res.length}${res.length >= 200 ? "+" : ""} en ${donde}:\n${res.join("\n")}\nRevisa cada nombre: descarta los que no tengan relación real con lo que pide el usuario.`
+    : `No hay nada llamado «${texto}» en ${donde}.${parcial ? "" : " Prueba con parcial=true si el texto puede ir en mitad de una palabra."}`;
 }
+
+// Registro de movimientos para poder deshacer (en memoria, últimas 10 operaciones)
+const movimientos = [];
 
 async function moverOCopiar(lista, destino, copiar) {
   const dest = resolver(destino);
   await fs.mkdir(dest, { recursive: true });
-  const hechos = [], fallos = [];
+  const hechos = [], fallos = [], registro = [];
   for (const original of lista) {
     try {
       const src = resolver(original);
@@ -101,18 +119,117 @@ async function moverOCopiar(lista, destino, copiar) {
           await fs.rm(src, { recursive: true });
         }
       }
-      hechos.push(`${path.basename(src)} → ${final}`);
+      hechos.push(`${src} → ${final}`);
+      registro.push({ de: src, a: final });
     } catch (e) {
       fallos.push(`${original}: ${String(e?.message || e).slice(0, 150)}`);
     }
   }
+  if (!copiar && registro.length) { movimientos.push(registro); if (movimientos.length > 10) movimientos.shift(); }
   let s = `${copiar ? "Copiados" : "Movidos"} ${hechos.length} de ${lista.length} a ${dest}.`;
   if (hechos.length) s += `\n${hechos.slice(0, 60).join("\n")}${hechos.length > 60 ? "\n[…]" : ""}`;
   if (fallos.length) s += `\nNo se pudieron ${copiar ? "copiar" : "mover"}:\n${fallos.join("\n")}`;
   return s + "\nComprueba el resultado con listar_carpeta.";
 }
 
-const NOMBRES = new Set(["listar_carpeta", "buscar_archivos", "mover_archivos", "copiar_archivos", "crear_carpeta", "renombrar_archivo"]);
+// Devuelve a su sitio original los archivos del último mover_archivos (o solo los indicados)
+async function deshacer(soloEstos) {
+  const ultimo = movimientos[movimientos.length - 1];
+  if (!ultimo) return "No hay ningún movimiento que deshacer en esta sesión.";
+  const filtro = Array.isArray(soloEstos) && soloEstos.length ? soloEstos.map((x) => normalizar(path.basename(String(x)))) : null;
+  const devueltos = [], fallos = [], quedan = [];
+  for (const m of ultimo) {
+    if (filtro && !filtro.includes(normalizar(path.basename(m.a))) && !filtro.includes(normalizar(path.basename(m.de)))) { quedan.push(m); continue; }
+    try {
+      await fs.mkdir(path.dirname(m.de), { recursive: true });
+      const final = await libre(m.de);
+      await fs.rename(m.a, final);
+      devueltos.push(`${path.basename(m.a)} → ${final}`);
+    } catch (e) { fallos.push(`${path.basename(m.a)}: ${String(e?.message || e).slice(0, 120)}`); quedan.push(m); }
+  }
+  if (quedan.length) movimientos[movimientos.length - 1] = quedan; else movimientos.pop();
+  let s = devueltos.length ? `Devueltos ${devueltos.length} a su sitio:\n${devueltos.join("\n")}` : "No se ha devuelto ninguno (revisa los nombres).";
+  if (fallos.length) s += `\nNo se pudieron devolver:\n${fallos.join("\n")}`;
+  return s;
+}
+
+const NOMBRES = new Set(["listar_carpeta", "buscar_archivos", "mover_archivos", "copiar_archivos", "crear_carpeta", "renombrar_archivo", "deshacer_movimiento", "leer_archivo", "crear_excel"]);
+
+// «1.234,56 €» → 1234.56 ; «21%» → 0.21 ; lo demás se queda como texto
+function numero(v) {
+  if (typeof v === "number") return v;
+  const t = String(v ?? "").trim();
+  if (/^-?[\d.]+,\d+\s*€?$|^-?\d+\s*€?$|^-?\d{1,3}(\.\d{3})+\s*€?$/.test(t)) return Number(t.replace(/[€\s.]/g, "").replace(",", "."));
+  if (/^-?\d+\.\d+\s*€?$/.test(t)) return Number(t.replace(/[€\s]/g, ""));
+  return t;
+}
+
+// Crea un Excel nuevo o añade filas a uno existente (sin abrir Excel: rápido y sin errores de clics)
+async function crearExcel(a) {
+  const ExcelJS = require("exceljs");
+  let abs = resolver(a.ruta);
+  if (!/\.xlsx$/i.test(abs)) abs += ".xlsx";
+  const columnas = (Array.isArray(a.columnas) ? a.columnas : []).map((c) => String(c).slice(0, 80)).slice(0, 50);
+  const filas = (Array.isArray(a.filas) ? a.filas : []).slice(0, 5000).map((f) => (Array.isArray(f) ? f : [f]).slice(0, 50).map(numero));
+  if (!filas.length && !columnas.length) throw new Error("No hay datos que escribir.");
+  const libro = new ExcelJS.Workbook();
+  let existe = false;
+  try { await fs.access(abs); existe = true; } catch {}
+  if (a.modo === "añadir" && existe) {
+    await libro.xlsx.readFile(abs);
+    const hoja = (a.hoja && libro.getWorksheet(String(a.hoja))) || libro.worksheets[0] || libro.addWorksheet(String(a.hoja || "Datos").slice(0, 31));
+    // Si la última fila es la de TOTAL, las filas nuevas van encima y las sumas se amplían
+    const ultima = hoja.getRow(hoja.rowCount);
+    const esTotal = String(ultima.getCell(1).value || "").toUpperCase() === "TOTAL";
+    if (esTotal) {
+      const formulas = [];
+      ultima.eachCell((c, i) => { if (c.value?.formula) formulas.push(i); });
+      const n = hoja.rowCount;
+      hoja.spliceRows(n, 1);
+      filas.forEach((f) => hoja.addRow(f));
+      const fila = hoja.addRow(["TOTAL"]);
+      fila.font = { bold: true };
+      const fin = hoja.rowCount - 1;
+      for (const i of formulas) {
+        const letra = hoja.getColumn(i).letter;
+        fila.getCell(i).value = { formula: `SUM(${letra}2:${letra}${fin})` };
+        fila.getCell(i).numFmt = "#,##0.00";
+      }
+    } else filas.forEach((f) => hoja.addRow(f));
+    await libro.xlsx.writeFile(abs);
+    return `Añadidas ${filas.length} filas a ${abs} (ahora tiene ${hoja.rowCount} filas contando la cabecera).`;
+  }
+  if (existe) abs = await libre(abs); // nunca se pisa un Excel que ya existe
+  await fs.mkdir(path.dirname(abs), { recursive: true });
+  const hoja = libro.addWorksheet(String(a.hoja || "Datos").slice(0, 31));
+  if (columnas.length) {
+    const cab = hoja.addRow(columnas);
+    cab.font = { bold: true, color: { argb: "FFFFFFFF" } };
+    cab.eachCell((c) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF2B4C7E" } }; });
+    hoja.views = [{ state: "frozen", ySplit: 1 }];
+  }
+  filas.forEach((f) => hoja.addRow(f));
+  // Fila de totales con fórmulas para las columnas numéricas que se pidan
+  const totales = (Array.isArray(a.totales) ? a.totales : []).map(String);
+  if (totales.length && filas.length) {
+    const ini = columnas.length ? 2 : 1, fin = hoja.rowCount;
+    const fila = hoja.addRow(columnas.map((c, i) => (i === 0 ? "TOTAL" : null)));
+    fila.font = { bold: true };
+    columnas.forEach((c, i) => {
+      if (!totales.includes(c)) return;
+      const letra = hoja.getColumn(i + 1).letter;
+      fila.getCell(i + 1).value = { formula: `SUM(${letra}${ini}:${letra}${fin})` };
+    });
+  }
+  hoja.columns.forEach((col) => {
+    let ancho = 10;
+    col.eachCell({ includeEmpty: false }, (c) => { ancho = Math.max(ancho, String(c.value?.formula ? "000000000" : c.value ?? "").length + 2); });
+    col.width = Math.min(ancho, 50);
+    col.eachCell({ includeEmpty: false }, (c, n) => { if (n > 1 && (typeof c.value === "number" || c.value?.formula)) c.numFmt = "#,##0.00"; });
+  });
+  await libro.xlsx.writeFile(abs);
+  return `Excel creado: ${abs} (${filas.length} filas). Ábrelo con abrir_programa para enseñárselo al usuario.`;
+}
 
 async function ejecutarArchivo(nombre, a = {}, opciones = {}) {
   try {
@@ -120,7 +237,13 @@ async function ejecutarArchivo(nombre, a = {}, opciones = {}) {
       case "listar_carpeta":
         return { pasos: [`Mirando la carpeta ${a.ruta}`], salida: await listar(a.ruta) };
       case "buscar_archivos":
-        return { pasos: [`Buscando «${a.texto}» en ${a.carpeta}`], salida: await buscar(a.carpeta, a.texto) };
+        return { pasos: [`Buscando «${a.texto}» en ${a.carpeta || "Escritorio, Descargas y Documentos"}`], salida: await buscar(a.carpeta, a.texto, !!a.parcial) };
+      case "leer_archivo":
+        return { pasos: [`Leyendo ${path.basename(String(a.ruta || ""))}`], salida: await require("./leer").leerArchivo(a.ruta, resolver) };
+      case "deshacer_movimiento":
+        return { pasos: ["Devolviendo archivos a su sitio"], salida: await deshacer(a.archivos) };
+      case "crear_excel":
+        return { pasos: [`${a.modo === "añadir" ? "Añadiendo filas a" : "Creando"} ${path.basename(String(a.ruta || "Excel"))}`], salida: await crearExcel(a) };
       case "crear_carpeta": {
         const abs = resolver(a.ruta);
         await fs.mkdir(abs, { recursive: true });

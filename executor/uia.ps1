@@ -23,6 +23,9 @@ public static class W32 {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
 # Coordenadas reales aunque la pantalla esté escalada al 125 % / 150 %
@@ -247,6 +250,35 @@ function Clic($ref, [bool]$doble) {
   return "$que en [$ref] «$nombre»." + (Seguir-Foco) + " Comprueba el resultado con leer_ventana."
 }
 
+# Clic en una posición de la última captura (para programas que no nombran sus botones)
+function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho) {
+  $c = $script:Captura
+  if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen." }
+  if ($c.h -ne (Objetivo)) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla." }
+  $px = [double]$x; $py = [double]$y
+  if ($px -lt 0 -or $py -lt 0 -or $px -gt $c.w -or $py -gt $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
+  $sx = [int]($c.x + $px / $c.k); $sy = [int]($c.y + $py / $c.k)
+  Activar $c.h
+  [W32]::SetCursorPos($sx, $sy) | Out-Null
+  Start-Sleep -Milliseconds 80
+  $abajo = if ($derecho) { 0x8 } else { 0x2 }; $arriba = if ($derecho) { 0x10 } else { 0x4 }
+  $veces = if ($doble) { 2 } else { 1 }
+  for ($i = 0; $i -lt $veces; $i++) {
+    [W32]::mouse_event($abajo, 0, 0, 0, [UIntPtr]::Zero)
+    [W32]::mouse_event($arriba, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 70
+  }
+  Start-Sleep -Milliseconds 600
+  $que = if ($derecho) { "Clic derecho" } elseif ($doble) { "Doble clic" } else { "Clic" }
+  return "$que en ($x, $y) de la captura." + (Seguir-Foco) + " Mira el resultado con ver_pantalla."
+}
+
+function Teclear([string]$t) {
+  Activar (Objetivo)
+  Pegar-Texto $t
+  return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
+}
+
 function Pegar-Texto([string]$t) {
   if ($t.Length -eq 0) { return }
   [System.Windows.Forms.Clipboard]::SetText($t)
@@ -336,14 +368,18 @@ function Desplazar([string]$dir, $ref) {
 # Captura de la ventana de trabajo (JPEG, máx. 1600 px) para que el agente la VEA
 function Ver-Pantalla {
   $h = Objetivo
-  Activar $h
-  Start-Sleep -Milliseconds 250
-  $r = $AE::FromHandle($h).Current.BoundingRectangle
-  $w = [int]$r.Width; $al = [int]$r.Height
+  if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 300 }
+  $rc = New-Object W32+RECT
+  [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+  $w = $rc.Right - $rc.Left; $al = $rc.Bottom - $rc.Top
   if ($w -lt 10 -or $al -lt 10) { throw "La ventana de trabajo no está visible." }
   $bmp = New-Object System.Drawing.Bitmap $w, $al
   $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $bmp.Size)
+  # PrintWindow fotografía la ventana aunque esté detrás de otras: no se le quita la pantalla al usuario
+  $hdc = $g.GetHdc()
+  $ok = [W32]::PrintWindow($h, $hdc, 2)
+  $g.ReleaseHdc($hdc)
+  if (-not $ok) { $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size) }
   $g.Dispose()
   $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($w, $al))
   if ($k -lt 1.0) {
@@ -353,6 +389,15 @@ function Ver-Pantalla {
     $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
     $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
   }
+  # Cuadrícula tenue cada 100 px con números: ayuda a la IA a dar coordenadas exactas para clic_posicion
+  $gr = [System.Drawing.Graphics]::FromImage($bmp)
+  $lapiz = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(60, 255, 0, 160)), 1
+  $fuente = New-Object System.Drawing.Font "Arial", 9
+  $pincel = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(170, 200, 0, 120))
+  for ($gx = 100; $gx -lt $bmp.Width; $gx += 100) { $gr.DrawLine($lapiz, $gx, 0, $gx, $bmp.Height); $gr.DrawString("$gx", $fuente, $pincel, $gx + 2, 2) }
+  for ($gy = 100; $gy -lt $bmp.Height; $gy += 100) { $gr.DrawLine($lapiz, 0, $gy, $bmp.Width, $gy); $gr.DrawString("$gy", $fuente, $pincel, 2, $gy + 2) }
+  $gr.Dispose(); $lapiz.Dispose(); $fuente.Dispose(); $pincel.Dispose()
+  $script:Captura = @{ h = $h; x = $rc.Left; y = $rc.Top; k = $k; w = $bmp.Width; al = $bmp.Height }
   $ms = New-Object System.IO.MemoryStream
   $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
   $par = New-Object System.Drawing.Imaging.EncoderParameters 1
@@ -360,7 +405,31 @@ function Ver-Pantalla {
   $bmp.Save($ms, $codec, $par)
   $bmp.Dispose()
   $b64 = [Convert]::ToBase64String($ms.ToArray())
-  return @{ salida = "Captura de «$(Nombre-Ventana $h)» adjunta a continuación."; imagen = "data:image/jpeg;base64,$b64" }
+  return @{ salida = "Captura de «$(Nombre-Ventana $h)» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px). Si un elemento no tiene [ref], usa clic_posicion con las coordenadas de esta imagen."; imagen = "data:image/jpeg;base64,$b64" }
+}
+
+# Modo "Enséñame": qué ventana y qué campo tiene el usuario delante (sin tocar nada)
+function Muestra([bool]$conImagen) {
+  $f = [W32]::GetForegroundWindow()
+  if ($f -eq [IntPtr]::Zero -or $f -eq $propia) { return @{ salida = ""; propia = $true } }
+  $v = $AE::FromHandle($f)
+  $proc = try { (Get-Process -Id $v.Current.ProcessId).ProcessName } catch { "?" }
+  $foco = @{}
+  try {
+    $e = $AE::FocusedElement
+    if ($e) {
+      $c = $e.Current
+      $foco = @{ tipo = ($c.ControlType.ProgrammaticName -replace '^ControlType\.', ''); nombre = ([string]$c.Name).Trim(); valor = $(if ($c.IsPassword) { "(contraseña)" } else { [string](Valor-De $e) }) }
+    }
+  } catch {}
+  $res = @{ salida = ""; ventana = $v.Current.Name; proceso = $proc; foco = $foco }
+  if ($conImagen) {
+    $antes = $script:objetivo
+    $script:objetivo = $f
+    try { $res.imagen = (Ver-Pantalla).imagen } catch {}
+    $script:objetivo = $antes
+  }
+  return $res
 }
 
 # ── Bucle principal ──────────────────────────────────────────────────────────
@@ -385,6 +454,9 @@ while ($true) {
       'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
       'ver_pantalla'    { $res = Ver-Pantalla }
+      'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho)) } }
+      'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
+      'muestra'         { $res = Muestra ([bool]$a.imagen) }
       default { throw "Acción desconocida: $($o.accion)" }
     }
     $res.id = $id; $res.ok = $true

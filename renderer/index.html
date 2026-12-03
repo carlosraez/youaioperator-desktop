@@ -2,8 +2,8 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://europe-west3-droprag-4cb81.cloudfunctions.net">
-  <title>DropRAG Desktop</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://europe-west3-droprag-4cb81.cloudfunctions.net https://chatassistantstream-qxghxov5hq-ey.a.run.app https://firestore.googleapis.com">
+  <title>YouAI Operator</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -14,18 +14,25 @@
       <span class="logo">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg>
       </span>
-      <span class="nombre">DropRAG</span>
-      <span class="pill">Agente</span>
+      <span class="nombre">YouAI</span>
+      <span class="pill">Operador</span>
     </div>
     <div class="acciones">
       <span id="estadoChrome" class="chip-chrome" title="Abre Chrome con la extensión DropRAG Agente y tu cuenta iniciada para que el agente trabaje también en webs.">
         <i></i><span class="txt">Chrome sin conectar</span>
       </span>
-      <label class="interruptor" title="Mantener la ventana siempre visible">
+      <label class="interruptor" title="Mantiene esta ventana por encima de los demás programas, para que veas lo que hace el agente mientras trabaja.">
         <input type="checkbox" id="encima" checked>
         <span class="pista"><span class="bola"></span></span>
-        <span class="texto">Fijar</span>
+        <span class="texto">Siempre visible</span>
       </label>
+      <button id="operadorBtn" class="icono" title="Operador: tareas automáticas, dudas y parte del día" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M9 12h.01M15 12h.01M9 16h6"/></svg>
+        <span id="operadorBadge" class="badge" hidden></span>
+      </button>
+      <button id="historialBtn" class="icono" title="Conversaciones anteriores" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+      </button>
       <button id="nueva" class="icono" title="Nueva tarea" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
       </button>
@@ -35,12 +42,65 @@
     </div>
   </header>
 
+  <div id="panelHistorial" hidden>
+    <div class="panel-cab"><span>Conversaciones anteriores</span><button id="cerrarHistorial" class="icono" title="Cerrar">×</button></div>
+    <div id="listaHistorial"></div>
+  </div>
+
+  <div id="panelOperador" hidden>
+    <div class="panel-cab"><span>Operador · tu empleado digital</span><button id="cerrarOperador" class="icono" title="Cerrar">×</button></div>
+    <div class="op-cuerpo">
+      <label class="op-activo">
+        <input type="checkbox" id="opActivo">
+        <span class="pista"><span class="bola"></span></span>
+        <span><b id="opActivoTxt">Apagado</b><small>Encendido, vigila tus carpetas y tu agenda y trabaja solo. Deja la app abierta (puedes minimizarla).</small></span>
+      </label>
+
+      <div id="opDudasCaja" class="op-sec" hidden>
+        <h3>Dudas pendientes <span id="opDudasN" class="badge"></span></h3>
+        <div id="opDudas"></div>
+      </div>
+
+      <div class="op-sec">
+        <h3>Qué hace solo <button id="opNueva" class="enlace" type="button">+ Nueva</button></h3>
+        <div id="opPlantillas" class="op-plantillas">
+          <button type="button" data-plantilla="facturas">📥 Facturas que llegan a una carpeta</button>
+          <button type="button" data-plantilla="correo">✉️ Revisar el correo cada 30 min</button>
+          <button type="button" data-plantilla="mañana">☀️ Tarea de cada mañana</button>
+        </div>
+        <form id="opForm" hidden>
+          <input id="opNombre" placeholder="Nombre (p. ej. «Contabilizar facturas»)" maxlength="80">
+          <select id="opTipo">
+            <option value="carpeta">Cuando llegue un archivo a una carpeta</option>
+            <option value="horario">Todos los días a una hora</option>
+            <option value="intervalo">Cada cierto tiempo</option>
+          </select>
+          <div id="opCampoCarpeta" class="fila"><input id="opCarpeta" placeholder="Carpeta…" readonly><button id="opElegir" type="button" class="sec">Elegir</button></div>
+          <div id="opCampoHora" class="fila" hidden><span>A las</span><input id="opHora" type="time" value="09:00"></div>
+          <div id="opCampoCada" class="fila" hidden><span>Cada</span><input id="opCada" type="number" min="5" max="1440" value="30"><span>minutos</span></div>
+          <label class="check"><input type="checkbox" id="opLaborables" checked> Solo de lunes a viernes</label>
+          <textarea id="opInstr" rows="4" placeholder="Qué tiene que hacer. Ej.: «Contabiliza la factura en el programa de contabilidad como te enseñé y muévela a la carpeta Contabilizadas»."></textarea>
+          <p id="opError" class="error" hidden></p>
+          <div class="botones"><button id="opGuardar" type="submit" class="principal">Guardar</button><button id="opCancelar" type="button" class="sec">Cancelar</button></div>
+        </form>
+        <div id="opReglas"></div>
+      </div>
+
+      <div class="op-sec">
+        <h3>Hoy</h3>
+        <div id="opHoy"></div>
+        <div class="fila parte"><span>Parte del día a las</span><input id="opParteHora" type="time" value="18:30"><button id="opVerParte" type="button" class="enlace">Ver ahora</button></div>
+      </div>
+      <p class="op-nota">Nunca envía, paga ni borra sin tu permiso: si lo necesita, te lo deja aquí como duda y te avisa.</p>
+    </div>
+  </div>
+
   <!-- ── LOGIN ── -->
   <section id="login" hidden>
     <div class="login-caja">
       <span class="orbe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg></span>
-      <h1>Tu agente en el ordenador</h1>
-      <p class="sub">Entra con tu cuenta de DropRAG. El agente hará tus tareas en Excel, Word, el correo o tu programa de gestión.</p>
+      <h1>Tu operador de IA</h1>
+      <p class="sub">Entra con tu cuenta. Tu operador hará el trabajo en Excel, el correo o tu programa de gestión.</p>
       <button id="google" class="google" type="button">
         <svg class="g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.3-.4-3.5z"/></svg>
         <span>Continuar con Google</span>
@@ -68,9 +128,14 @@
     <template id="tplBienvenida">
       <div id="bienvenida">
         <span class="orbe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z"/></svg></span>
-        <h1>¿Qué hacemos hoy?</h1>
+        <h1>¿Qué trabajo le das a tu operador?</h1>
         <p class="sub">Dime la tarea y la hago en tus programas, paso a paso y comprobando cada resultado.</p>
-        <div class="capacidades">
+        <button type="button" class="prueba-rapida solo-agente" data-prueba>
+          <span class="rayo">⚡</span>
+          <span><b>Pruébalo en 2 minutos</b><small>Te dejo 5 facturas de ejemplo y las paso a un Excel delante de ti. Luego lo convierto en operador.</small></span>
+          <span class="flecha">›</span>
+        </button>
+        <div class="capacidades solo-agente">
           <span><i class="punto verde"></i>Excel</span>
           <span><i class="punto azul"></i>Word</span>
           <span><i class="punto celeste"></i>Outlook y correo</span>
@@ -78,34 +143,63 @@
           <span><i class="punto ambar"></i>Carpetas y PDF</span>
           <span><i class="punto rosa"></i>Tu programa de gestión</span>
         </div>
-        <div class="mis-tareas">
+        <div class="mis-tareas solo-agente">
           <div class="mis-tareas-cab">
-            <span>Tus tareas guardadas</span>
-            <button type="button" class="enlace" data-crear-tarea>+ Crear tarea</button>
+            <span>Lo que me has enseñado</span>
+            <span class="acciones-tareas">
+              <button type="button" class="ensename" data-ensename title="Haz tú la tarea una vez y el agente aprende a hacerla">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></svg>Enséñame
+              </button>
+              <button type="button" class="enlace" data-crear-tarea>+ Escribir tarea</button>
+            </span>
           </div>
-          <div class="lista-tareas"><p class="vacia">Cuando el agente termine un encargo, pulsa «Guardar como tarea» y la próxima vez bastará con pedírsela por su nombre.</p></div>
+          <div class="lista-tareas"><p class="vacia">Enséñame como a un empleado nuevo: pulsa <b>● Enséñame</b> y haz tú una tarea una vez. Aprendo cómo funcionan tus programas y lo aplico a casos parecidos. Con <b>+ Ejemplo</b> me enseñas más casos.</p></div>
+        </div>
+        <div class="recientes" hidden>
+          <div class="mis-tareas-cab"><span>Recientes</span><button type="button" class="enlace" data-ver-historial>Ver todas</button></div>
+          <div class="lista-recientes"></div>
         </div>
         <p class="sugerencias-titulo">O prueba con:</p>
-        <div class="sugerencias">
-          <button class="sugerencia" data-sugerencia="Abre Excel, crea una tabla con los meses del año en la columna A y guárdala en el Escritorio como meses.xlsx">
+        <div class="sugerencias solo-agente">
+          <button class="sugerencia" data-sugerencia="Pasa todas las facturas PDF de la carpeta Facturas del Escritorio a un Excel con fecha, proveedor, base, IVA y total, y déjalo en el Escritorio.">
             <span class="ico verde"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg></span>
-            <span><b>Prepara una hoja de Excel</b><small>Crea, rellena y guarda</small></span>
+            <span><b>Facturas a Excel</b><small>Lee los PDF y monta la tabla</small></span>
           </button>
-          <button class="sugerencia" data-sugerencia="Abre Word y redacta un oficio breve para convocar una reunión el próximo lunes a las 10:00. Guárdalo en el Escritorio.">
-            <span class="ico azul"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
-            <span><b>Redacta un documento</b><small>Escrito, oficio o informe en Word</small></span>
+          <button class="sugerencia" data-sugerencia="Ordena mi carpeta de Descargas: mueve los PDF a Documentos/PDF, las imágenes a Imágenes y los Excel a Documentos/Hojas. Enséñame la lista antes de mover nada.">
+            <span class="ico ambar"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+            <span><b>Ordena una carpeta</b><small>Cada archivo a su sitio</small></span>
           </button>
-          <button class="sugerencia" data-sugerencia="Mira qué ventanas tengo abiertas y dime en qué estoy trabajando.">
-            <span class="ico violeta"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg></span>
-            <span><b>Revisa mi escritorio</b><small>Qué programas tengo abiertos</small></span>
+          <button class="sugerencia" data-ensename>
+            <span class="ico rosa"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></span>
+            <span><b>Enséñale tu tarea</b><small>Hazla tú una vez y la aprende</small></span>
           </button>
-          <button class="sugerencia" data-sugerencia="Busca en internet el último BOE sobre ayudas a la digitalización de ayuntamientos y resúmemelo en un documento de texto.">
+          <button class="sugerencia" data-sugerencia="Cada vez que llegue un PDF a la carpeta Facturas del Escritorio, añádelo al Excel de facturas. Prepárame esa regla en el Operador.">
+            <span class="ico violeta"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M9 12h.01M15 12h.01"/></svg></span>
+            <span><b>Que trabaje solo</b><small>Vigila una carpeta y actúa</small></span>
+          </button>
+        </div>
+        <div class="sugerencias solo-chat">
+          <button class="sugerencia" data-sugerencia="Redáctame un correo para pedir presupuesto a tres proveedores de material de oficina, tono profesional y breve.">
+            <span class="ico azul"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M4 6l8 7 8-7"/></svg></span>
+            <span><b>Redacta un correo</b><small>Listo para copiar y enviar</small></span>
+          </button>
+          <button class="sugerencia" data-sugerencia="Busca en internet las ayudas a la digitalización para pymes vigentes en España y resúmemelas en una tabla.">
             <span class="ico ambar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
-            <span><b>Busca y pásalo a limpio</b><small>Investiga y guarda el resultado</small></span>
+            <span><b>Busca y resume</b><small>Con fuentes de internet</small></span>
           </button>
         </div>
       </div>
     </template>
+
+    <div id="grabando" hidden>
+      <div class="grabando-cab"><span class="rec"></span><b>Grabando</b><span id="grabandoTiempo">0:00</span><span class="sep">·</span><span id="grabandoPasos">0 pasos</span></div>
+      <p>Haz la tarea como siempre en tus programas. Cuando acabes, vuelve aquí y pulsa <b>Terminar</b>. No se graban contraseñas.</p>
+      <input id="grabandoNota" placeholder="(Opcional) Explica en una frase qué estás haciendo, p. ej. «Contabilizo las facturas de compra del mes»">
+      <div class="botones">
+        <button id="grabandoTerminar" class="principal">Terminar y aprender</button>
+        <button id="grabandoCancelar" class="sec">Cancelar</button>
+      </div>
+    </div>
 
     <div id="editorTarea" hidden>
       <div class="pregunta-cab editor-cab">
@@ -145,6 +239,12 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
           </button>
           <input id="ficheroImagen" type="file" accept="image/*" multiple hidden>
+          <button id="micro" class="icono" type="button" title="Dictar: pulsa, habla y vuelve a pulsar (solo graba mientras está en rojo)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button type="button" class="grabar-barra solo-agente" data-ensename title="Enséñame: haz tú la tarea una vez mientras grabo, como si enseñaras a un empleado nuevo. Luego la hago yo.">
+            <i></i>Enséñame
+          </button>
           <span class="ayuda">Enter para enviar · Pega o arrastra capturas</span>
           <button id="enviar" class="redondo" title="Enviar">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>

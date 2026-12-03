@@ -1,0 +1,29 @@
+[debug] [2026-12-03T23:24:10.344Z] ----------------------------------------------------------------------
+[debug] [2026-12-03T23:24:10.345Z] Command:       /Users/carlosraezcampos/.nvm/versions/node/v22.14.0/bin/node /Users/carlosraezcampos/.nvm/versions/node/v22.14.0/bin/firebase deploy --only functions:agenteNavegadorPaso,functions:agenteTareas,functions:chatAssistantStream,functions:agenteDictado,functions:desktopCheckout,functions:stripeWebhook
+[debug] [2026-12-03T23:24:10.346Z] CLI Version:   15.11.0
+[debug] [2026-12-03T23:24:10.346Z] Platform:      darwin
+[debug] [2026-12-03T23:24:10.346Z] Node Version:  v22.14.0
+[debug] [2026-12-03T23:24:10.346Z] Time:          Fri Dec 04 2026 00:24:10 GMT+0100 (Central European Standard Time)
+[debug] [2026-12-03T23:24:10.346Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-03T23:24:11.107Z] > command requires scopes: ["email","openid","https://www.googleapis.com/auth/cloudplatformprojects.readonly","https://www.googleapis.com/auth/firebase","https://www.googleapis.com/auth/cloud-platform"]
+[debug] [2026-12-03T23:24:11.108Z] > authorizing via signed-in user (carlosraez@gmail.com)
+[debug] [2026-12-03T23:24:11.108Z] [iam] checking project droprag-4cb81 for permissions ["cloudfunctions.functions.create","cloudfunctions.functions.delete","cloudfunctions.functions.get","cloudfunctions.functions.list","cloudfunctions.functions.update","cloudfunctions.operations.get","firebase.projects.get"]
+[debug] [2026-12-03T23:24:11.108Z] Checked if tokens are valid: true, expires at: 1796343552037
+[debug] [2026-12-03T23:24:11.108Z] Checked if tokens are valid: true, expires at: 1796343552037
+[debug] [2026-12-03T23:24:11.108Z] >>> [apiv2][query] POST https://cloudresourcemanager.googleapis.com/v1/projects/droprag-4cb81:testIamPermissions [none]
+[debug] [2026-12-03T23:24:11.108Z] >>> [apiv2][(partial)header] POST https://cloudresourcemanager.googleapis.com/v1/projects/droprag-4cb81:testIamPermissions  x-goog-user-project=droprag-4cb81
+[debug] [2026-12-03T23:24:11.108Z] >>> [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/droprag-4cb81:testIamPermissions {"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.delete","cloudfunctions.functions.get","cloudfunctions.functions.list","cloudfunctions.functions.update","cloudfunctions.operations.get","firebase.projects.get"]}
+[debug] [2026-12-03T23:24:11.939Z] <<< [apiv2][status] POST https://cloudresourcemanager.googleapis.com/v1/projects/droprag-4cb81:testIamPermissions 200
+[debug] [2026-12-03T23:24:11.939Z] <<< [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/droprag-4cb81:testIamPermissions {"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.delete","cloudfunctions.functions.get","cloudfunctions.functions.list","cloudfunctions.functions.update","cloudfunctions.operations.get","firebase.projects.get"]}
+[debug] [2026-12-03T23:24:11.940Z] Checked if tokens are valid: true, expires at: 1796343552037
+[debug] [2026-12-03T23:24:11.940Z] Checked if tokens are valid: true, expires at: 1796343552037
+[debug] [2026-12-03T23:24:11.940Z] >>> [apiv2][query] POST https://iam.googleapis.com/v1/projects/droprag-4cb81/serviceAccounts/droprag-4cb81@appspot.gserviceaccount.com:testIamPermissions [none]
+[debug] [2026-12-03T23:24:11.940Z] >>> [apiv2][body] POST https://iam.googleapis.com/v1/projects/droprag-4cb81/serviceAccounts/droprag-4cb81@appspot.gserviceaccount.com:testIamPermissions {"permissions":["iam.serviceAccounts.actAs"]}
+[debug] [2026-12-03T23:24:12.806Z] <<< [apiv2][status] POST https://iam.googleapis.com/v1/projects/droprag-4cb81/serviceAccounts/droprag-4cb81@appspot.gserviceaccount.com:testIamPermissions 200
+[debug] [2026-12-03T23:24:12.806Z] <<< [apiv2][body] POST https://iam.googleapis.com/v1/projects/droprag-4cb81/serviceAccounts/droprag-4cb81@appspot.gserviceaccount.com:testIamPermissions {"permissions":["iam.serviceAccounts.actAs"]}
+[info] 
+[info] === Deploying to 'droprag-4cb81'...
+[info] 
+[info] i  deploying functions 
+[info] Running command: npm --prefix "$RESOURCE_DIR" run build
