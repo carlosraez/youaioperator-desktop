@@ -16,7 +16,26 @@ const PROGRAMA_PROHIBIDO = /(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mm
 
 let ejecutor = null;
 const VISION = new Set(["leer_ventana", "abrir_programa", "activar_ventana", "clic_posicion", "teclear"]);
-let ultima = { ventana: "", refs: new Map() };
+let ultima = { ventana: "", refs: new Map(), marcas: new Map() };
+// Lee las marcas «M12 tipo «texto»» de una captura para saber QUÉ se pulsa de verdad (seguridad)
+function guardarMarcas(txt) {
+  const m = new Map();
+  for (const l of String(txt || "").split("\n")) {
+    const r = l.match(/^M(\d+) (\S+) «([^»]*)»/);
+    if (r) m.set(Number(r[1]), { tipo: r[2], texto: r[3] });
+  }
+  ultima = { ...ultima, marcas: m };
+}
+// Captura silenciosa tras una acción: imagen + lista de marcas
+async function captura() {
+  try {
+    const r = await ejecutor.enviar("ver_pantalla", { silencioso: true }, 25000);
+    guardarMarcas(r.marcas);
+    const m = String(r.salida || "").match(/«([^»]+)»/);
+    if (m) ultima = { ...ultima, ventana: m[1] };
+    return { imagen: r.imagen, marcas: r.marcas || "" };
+  } catch { return { imagen: undefined, marcas: "" }; }
+}
 
 const { PuenteNavegador } = require("./puente-navegador");
 const { NOMBRES_ARCHIVOS, ejecutarArchivo } = require("./archivos");
@@ -59,9 +78,18 @@ function bloqueado(motivo) {
 const corto = (s, n = 60) => (String(s || "").length > n ? String(s).slice(0, n) + "…" : String(s || ""));
 
 // Revisa la acción ANTES de hacerla: { nivel: "ok" | "confirmar" | "bloqueado", motivo }
+// En programas de contabilidad o gestión (no navegadores) «pago», «transferencia», «cobro» o «número de cuenta»
+// son DATOS que se apuntan (forma de pago, cuenta contable 628…), no dinero que se mueve: ahí solo se frenan
+// los verbos de pagar de verdad. En el navegador (bancos, tiendas) se mantiene el freno completo.
+const NAVEGADOR = /chrome|edge|firefox|safari|brave|opera|vivaldi|navegador|browser/i;
+const PAGO_REAL = /^\s*(pagar|pagar ahora|realizar (el )?pago|confirmar (el )?pago|efectuar (el )?pago|comprar|finalizar (la )?compra|enviar (la )?transferencia|ordenar (la )?transferencia|firmar (la )?(orden|remesa))\b/i;
+const CAMPO_SECRETO = /\b(tarjeta|card|cvv|cvc|iban|contrase[ñn]a|password|pin)\b/i;
 function riesgo(nombre, a) {
   const ventana = ultima.ventana || "";
+  const enGestion = !!ventana && !NAVEGADOR.test(ventana) && !VENTANA_BANCA.test(ventana);
   const info = a?.ref != null ? ultima.refs.get(Number(a.ref)) : null;
+  const esPago = (t) => (enGestion ? PAGO_REAL.test(t) : TEXTO_PAGO.test(t));
+  const esCampoSecreto = (t) => (enGestion ? CAMPO_SECRETO.test(t) : CAMPO_TARJETA.test(t));
   const tocaVentana = ["clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "teclear"].includes(nombre);
   if (tocaVentana && VENTANA_BANCA.test(ventana)) return { nivel: "bloqueado", motivo: `la ventana «${corto(ventana)}» es de banca o pagos` };
 
@@ -70,23 +98,27 @@ function riesgo(nombre, a) {
     if (PROGRAMA_PROHIBIDO.test(n)) return { nivel: "bloqueado", motivo: `no se abren consolas ni scripts («${corto(n)}»)` };
     if (VENTANA_BANCA.test(n)) return { nivel: "bloqueado", motivo: "es una web de banca o pagos" };
   }
-  if (nombre === "escribir" && info && (info.password || CAMPO_TARJETA.test(info.nombre))) {
+  if (nombre === "escribir" && info && (info.password || esCampoSecreto(info.nombre))) {
     return { nivel: "bloqueado", motivo: "es un campo de contraseña, tarjeta o cuenta bancaria" };
   }
   if ((nombre === "clic" || nombre === "doble_clic") && info) {
-    if (TEXTO_PAGO.test(info.nombre)) return { nivel: "bloqueado", motivo: `el botón «${corto(info.nombre)}» es de pago o compra` };
+    if (esPago(info.nombre)) return { nivel: "bloqueado", motivo: `el botón «${corto(info.nombre)}» es de pago o compra` };
     if (TEXTO_DESTRUCTIVO.test(info.nombre)) return { nivel: "confirmar", motivo: `pulsar «${corto(info.nombre)}» en «${corto(ventana)}» (borra, firma o publica)` };
     if (TEXTO_ENVIO.test(info.nombre)) return { nivel: "confirmar", motivo: `pulsar «${corto(info.nombre)}» en «${corto(ventana)}» (envía o registra algo)` };
   }
   // Clic por posición: no hay nombre de Windows, así que se revisa lo que la IA dice que es el elemento
   if (nombre === "clic_posicion") {
-    const el = String(a?.elemento || "");
+    const mk = a?.marca ? ultima.marcas.get(Number(a.marca)) : null;
+    if (a?.marca && mk && esPago(mk.texto)) return { nivel: "bloqueado", motivo: `«${corto(mk.texto)}» es de pago o compra` };
+    if (mk && TEXTO_DESTRUCTIVO.test(mk.texto)) return { nivel: "confirmar", motivo: `pulsar «${corto(mk.texto)}» en «${corto(ventana)}» (borra, firma o publica)` };
+    if (mk && TEXTO_ENVIO.test(mk.texto) ) return { nivel: "confirmar", motivo: `pulsar «${corto(mk.texto)}» en «${corto(ventana)}» (envía o registra algo)` };
+    const el = String(a?.elemento || mk?.texto || "");
     if (!el.trim()) return { nivel: "confirmar", motivo: `pulsar en (${a?.x}, ${a?.y}) de «${corto(ventana)}» sin saber qué es` };
-    if (TEXTO_PAGO.test(el)) return { nivel: "bloqueado", motivo: `«${corto(el)}» es de pago o compra` };
+    if (esPago(el)) return { nivel: "bloqueado", motivo: `«${corto(el)}» es de pago o compra` };
     if (TEXTO_DESTRUCTIVO.test(el)) return { nivel: "confirmar", motivo: `pulsar «${corto(el)}» en «${corto(ventana)}» (borra, firma o publica)` };
     if (TEXTO_ENVIO.test(el)) return { nivel: "confirmar", motivo: `pulsar «${corto(el)}» en «${corto(ventana)}» (envía o registra algo)` };
   }
-  if (nombre === "teclear" && CAMPO_TARJETA.test(String(a?.campo || ""))) {
+  if (nombre === "teclear" && esCampoSecreto(String(a?.campo || ""))) {
     return { nivel: "bloqueado", motivo: "es un campo de contraseña, tarjeta o cuenta bancaria" };
   }
   if (nombre === "pulsar_tecla" && /alt\s*\+\s*f4/i.test(String(a?.tecla || ""))) {
@@ -106,7 +138,7 @@ const DESCRIPCION = {
   pulsar_tecla: (a) => `Pulsando ${a.tecla}`,
   desplazar: (a) => `Desplazando hacia ${a.direccion}`,
   ver_pantalla: () => "Mirando la pantalla",
-  clic_posicion: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || `(${a.x}, ${a.y})`, 50)}»`,
+  clic_posicion: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || ultima.marcas.get(Number(a.marca))?.texto || (a.marca ? `M${a.marca}` : `(${a.x}, ${a.y})`), 50)}»`,
   teclear: (a) => `Escribiendo en «${corto(a.campo || "el campo activo", 40)}»`,
 };
 
@@ -130,15 +162,19 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   try {
     const res = await ejecutor.enviar(nombre, a);
     if (nombre === "leer_ventana") {
-      ultima = { ventana: res.ventana || "", refs: new Map((res.refs || []).map((x) => [Number(x.ref), x])) };
+      ultima = { ...ultima, ventana: res.ventana || "", refs: new Map((res.refs || []).map((x) => [Number(x.ref), x])) };
+    }
+    if (nombre === "ver_pantalla") guardarMarcas(res.marcas);
+    if (nombre === "ver_pantalla" || nombre === "activar_ventana" || nombre === "abrir_programa") {
+      // Para saber en qué programa estamos aunque solo se haya mirado la captura
+      const m = String(res.salida || "").match(/«([^»]+)»/);
+      if (m) ultima = { ...ultima, ventana: m[1] };
     }
     // 👁️ Visión en cada lectura: junto al texto de la ventana, el agente VE su captura
     // (imprescindible con programas internos que no exponen sus botones)
-    let imagen = res.imagen;
-    if (!imagen && VISION.has(nombre)) {
-      try { imagen = (await ejecutor.enviar("ver_pantalla", { silencioso: true }, 20000)).imagen; } catch {}
-    }
-    return { pasos, salida: String(res.salida || "Hecho.") + (imagen && nombre !== "ver_pantalla" ? "\n(Captura de la ventana adjunta a continuación.)" : ""), imagen };
+    let imagen = res.imagen, marcas = "";
+    if (!imagen && VISION.has(nombre)) ({ imagen, marcas } = await captura());
+    return { pasos, salida: String(res.salida || "Hecho.") + (imagen && nombre !== "ver_pantalla" ? "\n(Captura de la ventana adjunta a continuación.)" + marcas : ""), imagen };
   } catch (e) {
     const msg = String(e?.message || e);
     if (/^BLOQUEADO/.test(msg)) return { pasos: [`⛔ ${msg}`], salida: msg };
@@ -155,7 +191,7 @@ async function rellenarPantalla(a = {}, opciones = {}) {
   if (!lista.length) return { pasos: [], salida: "No hay pasos que hacer." };
   const traducir = (p) => {
     const t = String(p?.tipo || "");
-    if (t === "clic" || t === "doble_clic") return ["clic_posicion", { x: Number(p.x), y: Number(p.y), elemento: String(p.elemento || ""), doble: t === "doble_clic", derecho: false }];
+    if (t === "clic" || t === "doble_clic") return ["clic_posicion", { x: Number(p.x), y: Number(p.y), marca: p.marca ? Number(p.marca) : undefined, elemento: String(p.elemento || ""), doble: t === "doble_clic", derecho: false }];
     if (t === "escribir") return ["teclear", { texto: String(p.texto ?? ""), campo: String(p.elemento || "") }];
     if (t === "tecla") return ["pulsar_tecla", { tecla: String(p.tecla || "") }];
     if (t === "esperar") return ["esperar", { segundos: Math.min(Math.max(Number(p.segundos) || 1, 0.3), 5) }];
@@ -165,7 +201,7 @@ async function rellenarPantalla(a = {}, opciones = {}) {
   const ordenes = lista.flatMap((p) => {
     if (String(p?.tipo) !== "seleccionar") return [traducir(p)];
     return [
-      ["clic_posicion", { x: Number(p.x), y: Number(p.y), elemento: String(p.elemento || "desplegable"), doble: false, derecho: false }],
+      ["clic_posicion", { x: Number(p.x), y: Number(p.y), marca: p.marca ? Number(p.marca) : undefined, elemento: String(p.elemento || "desplegable"), doble: false, derecho: false }],
       ["teclear", { texto: String(p.texto ?? ""), campo: String(p.elemento || "desplegable") }],
       ["pulsar_tecla", { tecla: "Enter" }],
     ];
@@ -190,14 +226,12 @@ async function rellenarPantalla(a = {}, opciones = {}) {
     } catch (e) {
       const msg = String(e?.message || e);
       pasos.push(`⚠️ Paso ${hechos + 1}: ${corto(msg, 100)}`);
-      let imagen;
-      try { imagen = (await ejecutor.enviar("ver_pantalla", { silencioso: true }, 20000)).imagen; } catch {}
-      return { pasos, salida: `Hechos ${hechos} de ${ordenes.length} pasos; se ha parado en el paso ${hechos + 1} (${DESCRIPCION[n] ? DESCRIPCION[n](args) : n}): ${msg}\nMira la captura adjunta y sigue desde ahí.`, imagen };
+      const { imagen, marcas } = await captura();
+      return { pasos, salida: `Hechos ${hechos} de ${ordenes.length} pasos; se ha parado en el paso ${hechos + 1} (${DESCRIPCION[n] ? DESCRIPCION[n](args) : n}): ${msg}\nMira la captura adjunta y sigue desde ahí.${marcas}`, imagen };
     }
   }
-  let imagen;
-  try { imagen = (await ejecutor.enviar("ver_pantalla", { silencioso: true }, 20000)).imagen; } catch {}
-  return { pasos, salida: `Hechos los ${hechos} pasos seguidos. Comprueba en la captura adjunta que todo está bien rellenado antes de guardar.`, imagen };
+  const { imagen, marcas } = await captura();
+  return { pasos, salida: `Hechos los ${hechos} pasos seguidos. Comprueba en la captura adjunta que todo está bien rellenado antes de guardar.${marcas}`, imagen };
 }
 
 function cerrar() { ejecutor?.cerrar(); puente?.cerrar(); }

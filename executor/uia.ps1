@@ -15,6 +15,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class W32 {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
@@ -47,7 +48,10 @@ public static class W32 {
 }
 "@
 # Coordenadas reales aunque la pantalla esté escalada al 125 % / 150 %
-[W32]::SetProcessDPIAware() | Out-Null
+# Por monitor (-4): bien aunque haya dos pantallas con escalas distintas
+$dpiOk = $false
+try { $dpiOk = [W32]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
+if (-not $dpiOk) { [W32]::SetProcessDPIAware() | Out-Null }
 $script:soyAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # Si el programa va como administrador y nosotros no, Windows descarta nuestros clics sin avisar: lo decimos claro
@@ -279,13 +283,20 @@ function Clic($ref, [bool]$doble) {
 }
 
 # Clic en una posición de la última captura (para programas que no nombran sus botones)
-function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho) {
+function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
   $c = $script:Captura
   if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen." }
   if ($c.h -ne (Objetivo)) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla." }
-  $px = [double]$x; $py = [double]$y
-  if ($px -lt 0 -or $py -lt 0 -or $px -gt $c.w -or $py -gt $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
-  $sx = [int]($c.x + $px / $c.k); $sy = [int]($c.y + $py / $c.k)
+  if ($null -ne $marca -and [int]$marca -gt 0) {
+    # Por número de marca: el punto exacto lo pone el programa, no la vista de la IA
+    $m = $script:Marcas[[int]$marca]
+    if (-not $m) { throw "No existe la marca M$marca en la última captura. Vuelve a mirar con ver_pantalla." }
+    $sx = $m.sx; $sy = $m.sy; $x = "M$marca"; $y = $m.texto
+  } else {
+    $px = [double]$x; $py = [double]$y
+    if ($px -lt 0 -or $py -lt 0 -or $px -gt $c.w -or $py -gt $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
+    $sx = [int]($c.x + $px / $c.k); $sy = [int]($c.y + $py / $c.k)
+  }
   Comprobar-Permisos $c.h
   Activar $c.h
   [W32]::SetCursorPos($sx, $sy) | Out-Null
@@ -314,7 +325,7 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho) {
   }
   Start-Sleep -Milliseconds 600
   $que = if ($derecho) { "Clic derecho" } elseif ($doble) { "Doble clic" } else { "Clic" }
-  return "$que en ($x, $y) de la captura." + (Seguir-Foco) + " Mira el resultado con ver_pantalla."
+  return $(if ("$x" -like "M*") { "$que en $x «$y»." } else { "$que en ($x, $y) de la captura." }) + (Seguir-Foco) + " Mira el resultado con ver_pantalla."
 }
 
 function Teclear([string]$t) {
@@ -413,6 +424,144 @@ function Desplazar([string]$dir, $ref) {
 }
 
 # Captura de la ventana de trabajo (JPEG, máx. 1600 px) para que el agente la VEA
+# ── Marcas: cada botón, campo y texto visible lleva un número en la captura ─────
+# Como una persona: ve la pantalla entera de un vistazo y señala "esto". La IA dice
+# "M12" y el clic va al centro exacto de ese elemento, sin adivinar píxeles.
+function Esperar-WinRT($op, [Type]$tipo) {
+  $t = $script:asTask.MakeGenericMethod($tipo).Invoke($null, @($op))
+  $t.Wait(8000) | Out-Null
+  return $t.Result
+}
+function Leer-Texto-Imagen($bmp) {
+  # OCR de Windows (viene con Windows 10/11): lee los textos de programas que no los exponen
+  if ($script:ocrNo) { return @() }
+  try {
+    if (-not $script:ocr) {
+      Add-Type -AssemblyName System.Runtime.WindowsRuntime
+      $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+      $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+      $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType = WindowsRuntime]
+      $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+      $script:ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+      if (-not $script:ocr) { $script:ocrNo = $true; return @() }
+    }
+    # Letra pequeña de programas de gestión: se amplía (hasta x2) para leerla mejor
+    $max = [double][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+    $f = [Math]::Min(2.0, $max / [Math]::Max($bmp.Width, $bmp.Height))
+    $img = $bmp
+    if ([Math]::Abs($f - 1.0) -gt 0.05) {
+      $img = New-Object System.Drawing.Bitmap ([int]($bmp.Width * $f)), ([int]($bmp.Height * $f))
+      $g = [System.Drawing.Graphics]::FromImage($img)
+      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $g.DrawImage($bmp, 0, 0, $img.Width, $img.Height); $g.Dispose()
+    }
+    $ms = New-Object System.IO.MemoryStream
+    $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    if ($img -ne $bmp) { $img.Dispose() }
+    $ms.Position = 0
+    $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
+    $dec = Esperar-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $sb = Esperar-WinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $r = Esperar-WinRT ($script:ocr.RecognizeAsync($sb)) ([Windows.Media.Ocr.OcrResult])
+    $ms.Dispose()
+    # Cada línea se parte donde hay un hueco grande: «Fecha      Cuenta» son dos etiquetas
+    $trozos = New-Object System.Collections.Generic.List[object]
+    foreach ($linea in $r.Lines) {
+      $act = $null
+      foreach ($p in $linea.Words) {
+        $b = $p.BoundingRect
+        $x = $b.X / $f; $y = $b.Y / $f; $w = $b.Width / $f; $hh = $b.Height / $f
+        if ($act -and ($x - ($act.x + $act.w)) -le [Math]::Max(8, $hh * 1.3)) {
+          $x2 = [Math]::Max($act.x + $act.w, $x + $w); $y2 = [Math]::Max($act.y + $act.h, $y + $hh)
+          $act.y = [Math]::Min($act.y, $y); $act.w = $x2 - $act.x; $act.h = $y2 - $act.y
+          $act.texto += " " + $p.Text
+        } else {
+          if ($act) { $trozos.Add($act) }
+          $act = @{ x = $x; y = $y; w = $w; h = $hh; texto = $p.Text }
+        }
+      }
+      if ($act) { $trozos.Add($act) }
+    }
+    return $trozos.ToArray()
+  } catch { $script:ocrNo = $true; return @() }
+}
+
+function Poner-Marcas([IntPtr]$h, $rc, $bmp) {
+  $script:Marcas = @{}
+  $lista = New-Object System.Collections.Generic.List[object]
+  $W = $rc.Right - $rc.Left; $H = $rc.Bottom - $rc.Top
+  # 1) Lo que Windows sabe del programa (botones, campos, pestañas, desplegables…)
+  try {
+    $pila = New-Object System.Collections.Stack
+    $pila.Push(@($AE::FromHandle($h), 0)); $vistos = 0
+    while ($pila.Count -gt 0 -and $vistos -lt 2500 -and $lista.Count -lt 200) {
+      $it = $pila.Pop(); $e = $it[0]; $prof = $it[1]; $vistos++
+      try {
+        $c = $e.Current
+        $tipo = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if ($prof -gt 0 -and $TIPOS.ContainsKey($tipo) -and -not $c.IsOffscreen) {
+          $b = $c.BoundingRectangle
+          $x = $b.X - $rc.Left; $y = $b.Y - $rc.Top
+          if (-not $b.IsEmpty -and $b.Width -ge 4 -and $b.Height -ge 4 -and $x -ge 0 -and $y -ge 0 -and ($x + $b.Width) -le ($W + 2) -and ($y + $b.Height) -le ($H + 2) -and ($b.Width * $b.Height) -lt ($W * $H * 0.4)) {
+            $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
+            if ($nombre.Length -gt 60) { $nombre = $nombre.Substring(0, 60) + "…" }
+            $v = ""
+            if (-not $c.IsPassword -and $tipo -ne 'Document') { $v = [string](Valor-De $e); if ($v.Length -gt 40) { $v = $v.Substring(0, 40) + "…" } }
+            $lista.Add(@{ x = $x; y = $y; w = $b.Width; h = $b.Height; tipo = $TIPOS[$tipo]; texto = $nombre; valor = $v; ui = $true })
+          }
+        }
+        if ($prof -lt 30) {
+          $hijos = New-Object System.Collections.Generic.List[object]
+          $h2 = $TW.GetFirstChild($e)
+          while ($h2 -ne $null -and $hijos.Count -lt 400) { $hijos.Add($h2); $h2 = $TW.GetNextSibling($h2) }
+          for ($i = $hijos.Count - 1; $i -ge 0; $i--) { $pila.Push(@($hijos[$i], ($prof + 1))) }
+        }
+      } catch {}
+    }
+  } catch {}
+  # 2) Los textos que se VEN (etiquetas, botones dibujados, celdas), con el OCR de Windows
+  foreach ($t in (Leer-Texto-Imagen $bmp)) {
+    if ($lista.Count -ge 260) { break }
+    $cx = $t.x + $t.w / 2; $cy = $t.y + $t.h / 2
+    $dentro = $false
+    foreach ($m in $lista) { if ($m.ui -and $m.texto -and $cx -ge $m.x -and $cx -le ($m.x + $m.w) -and $cy -ge $m.y -and $cy -le ($m.y + $m.h)) { $dentro = $true; break } }
+    if (-not $dentro) { $lista.Add(@{ x = $t.x; y = $t.y; w = $t.w; h = $t.h; tipo = "texto"; texto = $t.texto; valor = ""; ui = $false }) }
+  }
+  $n = 0
+  $lineas = New-Object System.Collections.Generic.List[string]
+  foreach ($m in ($lista | Sort-Object { [int]($_.y / 12) }, { $_.x })) {
+    $n++
+    $m.n = $n
+    $m.sx = [int]($rc.Left + $m.x + $m.w / 2); $m.sy = [int]($rc.Top + $m.y + $m.h / 2)
+    $script:Marcas[$n] = $m
+    $l = "M$n $($m.tipo) «$($m.texto)»"
+    if ($m.valor -and $m.valor -ne $m.texto) { $l += " = `"$($m.valor)`"" }
+    $lineas.Add($l)
+  }
+  return $lineas
+}
+
+function Dibujar-Marcas($bmp, [double]$k) {
+  if (-not $script:Marcas -or $script:Marcas.Count -eq 0) { return }
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $fuente = New-Object System.Drawing.Font "Arial", 7, ([System.Drawing.FontStyle]::Bold)
+  $blanco = [System.Drawing.Brushes]::White
+  foreach ($m in $script:Marcas.Values) {
+    $col = if ($m.ui) { [System.Drawing.Color]::FromArgb(220, 30, 90, 230) } else { [System.Drawing.Color]::FromArgb(220, 230, 110, 0) }
+    $lapiz = New-Object System.Drawing.Pen $col, 1
+    $x = [float]($m.x * $k); $y = [float]($m.y * $k)
+    $g.DrawRectangle($lapiz, $x, $y, [float]([Math]::Max(2, $m.w * $k)), [float]([Math]::Max(2, $m.h * $k)))
+    $txt = "$($m.n)"
+    $tam = $g.MeasureString($txt, $fuente)
+    $fondo = New-Object System.Drawing.SolidBrush $col
+    $ly = [Math]::Max(0, $y - $tam.Height + 2)
+    $g.FillRectangle($fondo, $x, $ly, $tam.Width, $tam.Height - 2)
+    $g.DrawString($txt, $fuente, $blanco, $x, $ly - 1)
+    $fondo.Dispose(); $lapiz.Dispose()
+  }
+  $fuente.Dispose(); $g.Dispose()
+}
+
 function Ver-Pantalla {
   $h = Objetivo
   if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 300 }
@@ -428,6 +577,8 @@ function Ver-Pantalla {
   $g.ReleaseHdc($hdc)
   if (-not $ok) { $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size) }
   $g.Dispose()
+  $lineasMarcas = @()
+  try { $lineasMarcas = Poner-Marcas $h $rc $bmp } catch { $script:Marcas = @{} }
   $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($w, $al))
   if ($k -lt 1.0) {
     $peq = New-Object System.Drawing.Bitmap ([int]($w * $k)), ([int]($al * $k))
@@ -444,6 +595,7 @@ function Ver-Pantalla {
   for ($gx = 100; $gx -lt $bmp.Width; $gx += 100) { $gr.DrawLine($lapiz, $gx, 0, $gx, $bmp.Height); $gr.DrawString("$gx", $fuente, $pincel, $gx + 2, 2) }
   for ($gy = 100; $gy -lt $bmp.Height; $gy += 100) { $gr.DrawLine($lapiz, 0, $gy, $bmp.Width, $gy); $gr.DrawString("$gy", $fuente, $pincel, 2, $gy + 2) }
   $gr.Dispose(); $lapiz.Dispose(); $fuente.Dispose(); $pincel.Dispose()
+  Dibujar-Marcas $bmp $k
   $script:Captura = @{ h = $h; x = $rc.Left; y = $rc.Top; k = $k; w = $bmp.Width; al = $bmp.Height }
   $ms = New-Object System.IO.MemoryStream
   $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
@@ -452,7 +604,13 @@ function Ver-Pantalla {
   $bmp.Save($ms, $codec, $par)
   $bmp.Dispose()
   $b64 = [Convert]::ToBase64String($ms.ToArray())
-  return @{ salida = "Captura de «$(Nombre-Ventana $h)» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px). Si un elemento no tiene [ref], usa clic_posicion con las coordenadas de esta imagen."; imagen = "data:image/jpeg;base64,$b64" }
+  $marcasTxt = ""
+  if ($lineasMarcas.Count) {
+    $marcasTxt = ($lineasMarcas -join "`n")
+    if ($marcasTxt.Length -gt 9000) { $marcasTxt = $marcasTxt.Substring(0, 9000) + "`n[…más marcas]" }
+    $marcasTxt = "`nMarcas de esta captura (número en la imagen; azul = elemento del programa, naranja = texto leído). Para pulsar, usa marca=N; un campo vacío suele estar justo a la derecha o debajo de su etiqueta:`n" + $marcasTxt
+  }
+  return @{ salida = "Captura de «$(Nombre-Ventana $h)» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $marcasTxt; marcas = $marcasTxt; imagen = "data:image/jpeg;base64,$b64" }
 }
 
 # Modo "Enséñame": qué ventana y qué campo tiene el usuario delante (sin tocar nada)
@@ -501,7 +659,7 @@ while ($true) {
       'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
       'ver_pantalla'    { $res = Ver-Pantalla }
-      'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho)) } }
+      'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
       'muestra'         { $res = Muestra ([bool]$a.imagen) }
       default { throw "Acción desconocida: $($o.accion)" }
