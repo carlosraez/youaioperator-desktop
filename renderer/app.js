@@ -781,6 +781,7 @@ function empezarGrabacion(idMejorar = null) {
     ? `Otro ejemplo de «${t.nombre}». (Opcional) ¿Qué cambia esta vez? p. ej. «ahora es una factura de venta»`
     : "(Opcional) Explica en una frase qué estás haciendo, p. ej. «Contabilizo las facturas de compra del mes»";
   api.grabarEmpezar();
+  if ($("grabandoVoz").checked) vozEmpezar();
   const inicio = Date.now();
   $("grabandoNota").value = "";
   $("grabandoPasos").textContent = "0 pasos";
@@ -797,6 +798,7 @@ api.alGrabar((e) => {
 });
 $("grabandoCancelar").onclick = async () => {
   clearInterval(relojGrabacion);
+  await vozParar(true);
   await api.grabarTerminar(true);
   $("grabando").hidden = true;
 };
@@ -804,14 +806,21 @@ $("grabandoTerminar").onclick = async () => {
   clearInterval(relojGrabacion);
   const nota = $("grabandoNota").value.trim();
   const g = await api.grabarTerminar(false);
+  const audioVoz = await vozParar();
   $("grabando").hidden = true;
   if (!g || !g.eventos.length) {
     pintarMensaje("No he visto ningún paso en otros programas. Pulsa **Enséñame**, cambia al programa y haz la tarea; luego vuelve y pulsa Terminar.", "agente");
     return;
   }
+  let explicacion = "";
+  if (audioVoz) {
+    mostrarIndicador("Escuchando lo que me has explicado…");
+    try { explicacion = await transcribir(audioVoz); } catch (e) { pintarMensaje(`No he podido transcribir tu explicación (${e.message}); aprendo solo de lo que has hecho.`, "agente error"); }
+    quitarIndicador();
+  }
   mostrarIndicador(mejorandoId ? "Aprendiendo de este nuevo ejemplo…" : "Entendiendo lo que has hecho…");
   try {
-    const t = await apiTareas("desdeGrabacion", { eventos: g.eventos, imagenes: g.imagenes, nota, segundos: g.segundos, mejorarId: mejorandoId || undefined });
+    const t = await apiTareas("desdeGrabacion", { eventos: g.eventos, imagenes: g.imagenes, nota, explicacion: explicacion || undefined, segundos: g.segundos, mejorarId: mejorandoId || undefined });
     mejorandoId = null;
     quitarIndicador();
     abrirEditor(t);
@@ -1287,7 +1296,8 @@ function presentarse() {
     "agente"
   );
   botonesEn(m, [
-    ["Vale, conoce mi ordenador", "principal", () => conocerOrdenador()],
+    ["🎙️ Primero te cuento quién soy y a qué me dedico", "principal", () => presentacionHablada(true)],
+    ["Vale, conoce mi ordenador", "sec", () => conocerOrdenador()],
     ["Ahora no", "sec", () => { try { localStorage.setItem(RECON_CLAVE, "aplazado"); } catch {} ponerBienvenida(); pintarTareas(); }],
   ]);
 }
@@ -1543,7 +1553,7 @@ function pintarTrabajos(r) {
   $("entrada").focus();
 }
 
-$("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconocer]")) presentarse(); });
+$("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconocer]")) presentarse(); if (e.target.closest("[data-presentar]")) presentacionHablada(); });
 
 // Primera vez que entras: se presenta solo
 (async () => {
@@ -1697,3 +1707,121 @@ $("obsAnalizar").onclick = async () => {
 };
 setInterval(() => { if (!$("chat").hidden) pintarObs(); }, 5 * 60 * 1000);
 setTimeout(() => { if (!$("chat").hidden) pintarObs(); }, 3500);
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 🎙️ ENSÉÑAME HABLANDO: mientras haces la tarea le explicas en voz alta el porqué y las reglas.
+// Solo graba mientras dura «Enséñame» y si marcas la casilla. Máx. 10 minutos.
+// ═══════════════════════════════════════════════════════════════════════════
+let vozRec = null, vozTrozos = [], vozFlujo = null, vozCorte = null;
+async function vozEmpezar() {
+  if (!(await api.microPermiso())) { $("grabandoVoz").checked = false; pintarMensaje("No tengo permiso para el micrófono: grabo solo lo que haces, sin tu voz.", "agente error"); return; }
+  try { vozFlujo = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { $("grabandoVoz").checked = false; return; }
+  const tipo = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+  vozRec = new MediaRecorder(vozFlujo, { ...(tipo ? { mimeType: tipo } : {}), audioBitsPerSecond: 24000 });
+  vozTrozos = [];
+  vozRec.ondataavailable = (e) => { if (e.data.size) vozTrozos.push(e.data); };
+  vozRec.start(1000);
+  $("grabandoVozEstado").hidden = false;
+  $("grabandoVozEstado").textContent = "🔴 Te escucho: ve explicándome lo que haces y por qué.";
+  vozCorte = setTimeout(() => { if (vozRec?.state === "recording") { vozRec.pause(); $("grabandoVozEstado").textContent = "Llevamos 10 minutos: dejo de escuchar, pero sigo mirando lo que haces."; } }, 10 * 60 * 1000);
+}
+function vozParar(descartar = false) {
+  return new Promise((ok) => {
+    clearTimeout(vozCorte);
+    $("grabandoVozEstado").hidden = true;
+    if (!vozRec) return ok(null);
+    const rec = vozRec; vozRec = null;
+    rec.onstop = () => {
+      vozFlujo?.getTracks().forEach((t) => t.stop()); vozFlujo = null;
+      const blob = new Blob(vozTrozos, { type: rec.mimeType || "audio/webm" });
+      vozTrozos = [];
+      ok(descartar || blob.size < 3000 ? null : blob);
+    };
+    try { rec.stop(); } catch { ok(null); }
+  });
+}
+// Mientras está la casilla marcada y ya se está grabando, se puede activar en caliente
+$("grabandoVoz").onchange = () => { if ($("grabandoVoz").checked && !$("grabando").hidden && !vozRec) vozEmpezar(); else if (!$("grabandoVoz").checked && vozRec) vozRec.pause(); };
+async function transcribir(blob) {
+  const b64 = await new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = mal; r.readAsDataURL(blob); });
+  const url = CFG.endpoint.replace(/agenteNavegadorPaso$/, "agenteDictado");
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` }, body: JSON.stringify({ audio: b64, mime: blob.type }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  return String(d.texto || "").trim();
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 🎙️ EL PRIMER DÍA, HABLANDO: le cuentas quién eres, a qué se dedica tu empresa y cuál será su
+// trabajo, como a una persona nueva. Lo convierte en «📌 Contexto de mi empresa» (si dices que sí).
+// ═══════════════════════════════════════════════════════════════════════════
+async function presentacionHablada(despuesOrdenador = false) {
+  const m = pintarMensaje(
+    "🎙️ **Cuéntame, como a alguien que empieza hoy:**\n" +
+    "- Quién eres y a qué se dedica tu empresa.\n" +
+    "- Con quién trabajáis: clientes, proveedores, organismos.\n" +
+    "- Qué programas y webs usáis.\n" +
+    "- Qué trabajo quieres que haga yo, y qué cosas no debo hacer nunca.\n\n" +
+    "Habla tranquilo, hasta 10 minutos. Cuando acabes, pulsa **He terminado**.", "agente");
+  if (!(await api.microPermiso())) { pintarMensaje("No tengo permiso para el micrófono. Puedes escribírmelo aquí abajo.", "agente error"); return; }
+  let flujo;
+  try { flujo = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { pintarMensaje("No he podido abrir el micrófono.", "agente error"); return; }
+  const tipo = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+  const rec = new MediaRecorder(flujo, { ...(tipo ? { mimeType: tipo } : {}), audioBitsPerSecond: 24000 });
+  const trozos = [];
+  rec.ondataavailable = (e) => { if (e.data.size) trozos.push(e.data); };
+  const estado = textoNodo("p", "🔴 Te escucho… 0:00", "grabando-voz-estado");
+  m.appendChild(estado);
+  const inicio = Date.now();
+  const reloj = setInterval(() => { const x = Math.round((Date.now() - inicio) / 1000); estado.textContent = `🔴 Te escucho… ${Math.floor(x / 60)}:${String(x % 60).padStart(2, "0")}`; }, 1000);
+  const fin = new Promise((ok) => { rec.onstop = ok; });
+  const corte = setTimeout(() => rec.state === "recording" && rec.stop(), 10 * 60 * 1000);
+  rec.start(1000);
+  botonesEn(m, [["He terminado", "principal", () => rec.state === "recording" && rec.stop()], ["Cancelar", "sec", () => { trozos.length = 0; rec.state === "recording" && rec.stop(); }]]);
+  await fin;
+  clearInterval(reloj); clearTimeout(corte);
+  flujo.getTracks().forEach((t) => t.stop());
+  estado.remove();
+  const blob = new Blob(trozos, { type: rec.mimeType || "audio/webm" });
+  if (blob.size < 3000) { pintarMensaje("No te he oído nada. Si prefieres, escríbemelo aquí abajo.", "agente"); return; }
+  mostrarIndicador("Escuchándote…");
+  let texto = "";
+  try { texto = await transcribir(blob); } catch (e) { quitarIndicador(); pintarMensaje(`No he podido transcribirlo: ${e.message}`, "agente error"); return; }
+  quitarIndicador();
+  if (!texto) { pintarMensaje("No he entendido nada. ¿Lo intentamos otra vez?", "agente"); return; }
+  await hacerTarea(
+    `El usuario se ha presentado hablando, como a un empleado nuevo. Esto es lo que ha dicho (transcrito):\n«${texto.slice(0, 8000)}»\n\n` +
+    `NO hagas nada en el ordenador. Escribe una ficha clara titulada «Lo que he entendido de tu empresa» con apartados: Quién es y a qué se dedica la empresa · Con quién trabaja (clientes, proveedores, organismos) · Programas y webs · Mi trabajo (lo que quiere que haga, en tareas concretas) · Reglas y cosas que NUNCA debo hacer · Dudas que tengo (lo que no ha quedado claro). Usa sus palabras y no inventes nada que no haya dicho.`,
+    [], { mostrar: "🎙️ Me presento: quién soy, a qué me dedico y qué quiero que hagas" }
+  );
+  if (ultimoResultado.estado !== "hecho" || !ultimoResultado.texto) return;
+  const ficha = String(ultimoResultado.texto).slice(0, 9000);
+  const p = pintarMensaje("**¿Me lo guardo como el contexto de tu empresa?** Lo tendré presente en todo lo que haga. Lo puedes editar cuando quieras en «Lo que me has enseñado».", "agente");
+  botonesEn(p, [
+    ["Sí, guárdalo", "principal", async () => {
+      try {
+        const ya = tareas.find((t) => t.nombre.startsWith("📌 Contexto"));
+        const instrucciones = ya ? `${ya.instrucciones}\n\n— Lo que me contó hablando —\n${ficha}`.slice(-10000) : ficha;
+        await apiTareas("guardar", { id: ya?.id, nombre: "📌 Contexto de mi empresa", instrucciones });
+        await cargarTareas();
+        pintarMensaje("📌 Guardado. Ya sé quién eres y cuál es mi trabajo." + (despuesOrdenador ? " Ahora, si quieres, conozco tu ordenador para ver con qué programas lo haces." : ""), "agente");
+        if (despuesOrdenador) botonesEn(document.querySelector("#log > :last-child") || p, [["🔎 Conoce mi ordenador", "principal", () => conocerOrdenador()]]);
+      } catch (e) { pintarMensaje(`No he podido guardarlo: ${e.message}`, "agente error"); }
+    }],
+    ["No, gracias", "sec", () => pintarMensaje("Vale, no guardo nada.", "agente")],
+  ]);
+}
+
+
+// 🤝 Ordenador compartido: el operador no le quita el ratón a una persona
+try { $("opCompartir").checked = localStorage.getItem("youai_compartir") !== "no"; } catch {}
+api.compartir($("opCompartir").checked);
+$("opCompartir").onchange = () => { api.compartir($("opCompartir").checked); try { localStorage.setItem("youai_compartir", $("opCompartir").checked ? "si" : "no"); } catch {} };
+let avisoEspera = null;
+api.alEsperar((v) => {
+  if (v && !avisoEspera) avisoEspera = pintarMensaje("✋ **Estás usando el ordenador.** No te quito el ratón: en cuanto lo sueltes unos segundos, sigo yo.", "agente");
+  if (!v && avisoEspera) { avisoEspera.remove(); avisoEspera = null; }
+});

@@ -4,7 +4,7 @@
 // El "cerebro" es el mismo de la extensión: la Cloud Function agenteNavegadorPaso
 // con entorno: "escritorio".
 // ═══════════════════════════════════════════════════════════════════════════
-const { app, BrowserWindow, ipcMain, safeStorage, screen, shell, systemPreferences, Notification, dialog, powerSaveBlocker, session } = require("electron");
+const { app, BrowserWindow, ipcMain, safeStorage, screen, shell, systemPreferences, Notification, dialog, powerSaveBlocker, session, powerMonitor } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -380,7 +380,34 @@ ipcMain.handle("config", () => ({
   version: app.getVersion(),
 }));
 
-ipcMain.handle("accion", (_e, nombre, args, opciones) => acciones.ejecutarAccion(String(nombre), args || {}, opciones || {}));
+// 🤝 Compartir el ordenador con una persona: si alguien está usando el ratón o el teclado,
+// el operador NO le quita el control. Espera a que suelte el ordenador (8 s sin tocar nada) y sigue.
+// Lo que no usa pantalla (archivos, Excel, webs por la extensión) lo sigue haciendo mientras tanto.
+const ACCIONES_PANTALLA = new Set(["activar_ventana", "abrir_programa", "clic", "doble_clic", "escribir", "pulsar_tecla", "desplazar", "clic_posicion", "teclear"]);
+let ultimaAccionPropia = 0;
+const IDLE_LIBRE = 8;
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+async function esperarOrdenadorLibre() {
+  let avisado = false;
+  const inicio = Date.now();
+  for (;;) {
+    const idle = powerMonitor.getSystemIdleTime(); // segundos sin tocar ratón ni teclado
+    const tocadoPorPersona = idle < IDLE_LIBRE && Date.now() - ultimaAccionPropia > (idle + 2) * 1000;
+    if (!tocadoPorPersona) break;
+    if (!avisado) { avisado = true; win?.webContents.send("operador:esperando", true); }
+    if (Date.now() - inicio > 30 * 60 * 1000) break; // tras 30 min, sigue (lo normal: ya se ha ido)
+    await esperar(2000);
+  }
+  if (avisado) win?.webContents.send("operador:esperando", false);
+}
+let compartir = true; // se puede desactivar (ordenador dedicado al operador)
+ipcMain.handle("compartir", (_e, v) => { if (typeof v === "boolean") compartir = v; return compartir; });
+ipcMain.handle("accion", async (_e, nombre, args, opciones) => {
+  const n = String(nombre);
+  if (compartir && ACCIONES_PANTALLA.has(n)) await esperarOrdenadorLibre();
+  try { return await acciones.ejecutarAccion(n, args || {}, opciones || {}); }
+  finally { if (ACCIONES_PANTALLA.has(n)) ultimaAccionPropia = Date.now(); }
+});
 
 ipcMain.handle("encima", (_e, valor) => { win?.setAlwaysOnTop(!!valor); return !!valor; });
 

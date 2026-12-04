@@ -57,6 +57,11 @@
         <span><b id="opActivoTxt">Apagado</b><small>Encendido, vigila tus carpetas y tu agenda y trabaja solo. Deja la app abierta (puedes minimizarla).</small></span>
       </label>
 
+      <div class="op-sec">
+        <h3>🤝 Compartir el ordenador</h3>
+        <label class="check"><input type="checkbox" id="opCompartir" checked> Si alguien está usando el ratón o el teclado, el operador espera a que lo suelte (8 segundos sin tocar nada) y sigue. Desmárcalo si este ordenador es solo para el operador.</label>
+      </div>
+
       <div class="op-sec" id="opObs">
         <h3>👁️ Modo aprendiz</h3>
         <label class="op-activo">
@@ -157,6 +162,11 @@
           <span><b>Pruébalo en 2 minutos</b><small>Te dejo 5 facturas de ejemplo y las paso a un Excel delante de ti. Luego lo convierto en operador.</small></span>
           <span class="flecha">›</span>
         </button>
+        <button type="button" class="prueba-rapida conocer-ordenador solo-agente" data-presentar>
+          <span class="rayo">🎙️</span>
+          <span><b>Cuéntale quién eres y a qué te dedicas</b><small>Háblale como a alguien que empieza hoy: tu empresa, tus clientes y qué trabajo quieres que haga.</small></span>
+          <span class="flecha">›</span>
+        </button>
         <button type="button" class="prueba-rapida conocer-ordenador solo-agente" data-reconocer>
           <span class="rayo">🔎</span>
           <span><b>Conoce mi ordenador</b><small>Miro qué programas usas (solo nombres) y te digo qué trabajos te puedo quitar de encima.</small></span>
@@ -221,6 +231,8 @@
     <div id="grabando" hidden>
       <div class="grabando-cab"><span class="rec"></span><b>Grabando</b><span id="grabandoTiempo">0:00</span><span class="sep">·</span><span id="grabandoPasos">0 pasos</span></div>
       <p>Haz la tarea como siempre en tus programas. Cuando acabes, vuelve aquí y pulsa <b>Terminar</b>. No se graban contraseñas.</p>
+      <label class="check grabando-voz"><input type="checkbox" id="grabandoVoz"> 🎙️ <b>Explícamelo hablando</b> mientras lo haces, como a un compañero: «esta va a la 628 porque es luz; si no trae NIF, pregúntame». Así aprendo también el porqué.</label>
+      <p id="grabandoVozEstado" class="grabando-voz-estado" hidden></p>
       <input id="grabandoNota" placeholder="(Opcional) Explica en una frase qué estás haciendo, p. ej. «Contabilizo las facturas de compra del mes»">
       <div class="botones">
         <button id="grabandoTerminar" class="principal">Terminar y aprender</button>
