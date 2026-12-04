@@ -118,6 +118,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   }
   // 📁 Archivos y carpetas: directo, en cualquier sistema
   if (NOMBRES_ARCHIVOS.has(nombre)) return ejecutarArchivo(nombre, a, opciones);
+  if (nombre === "rellenar_pantalla") return rellenarPantalla(a, opciones);
   if (!DESCRIPCION[nombre]) return { pasos: [], salida: `Herramienta desconocida en el escritorio: ${nombre}` };
   if (!ejecutor) return noWindows();
 
@@ -144,6 +145,59 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     pasos.push(`⚠️ ${corto(msg, 120)}`);
     return { pasos, salida: `Error: ${msg}` };
   }
+}
+
+// ⚡ Rellenar de corrido: varios clics, textos y teclas sobre la MISMA captura, sin volver a mirar entre medias.
+// Una persona ve el formulario y lo rellena seguido; aquí igual. Al final, una sola captura para comprobar.
+async function rellenarPantalla(a = {}, opciones = {}) {
+  if (!ejecutor) return noWindows();
+  const lista = (Array.isArray(a.pasos) ? a.pasos : []).slice(0, 60);
+  if (!lista.length) return { pasos: [], salida: "No hay pasos que hacer." };
+  const traducir = (p) => {
+    const t = String(p?.tipo || "");
+    if (t === "clic" || t === "doble_clic") return ["clic_posicion", { x: Number(p.x), y: Number(p.y), elemento: String(p.elemento || ""), doble: t === "doble_clic", derecho: false }];
+    if (t === "escribir") return ["teclear", { texto: String(p.texto ?? ""), campo: String(p.elemento || "") }];
+    if (t === "tecla") return ["pulsar_tecla", { tecla: String(p.tecla || "") }];
+    if (t === "esperar") return ["esperar", { segundos: Math.min(Math.max(Number(p.segundos) || 1, 0.3), 5) }];
+    return null;
+  };
+  // «seleccionar» (desplegables) = clic en el desplegable + escribir la opción + Enter, que funciona en casi todos
+  const ordenes = lista.flatMap((p) => {
+    if (String(p?.tipo) !== "seleccionar") return [traducir(p)];
+    return [
+      ["clic_posicion", { x: Number(p.x), y: Number(p.y), elemento: String(p.elemento || "desplegable"), doble: false, derecho: false }],
+      ["teclear", { texto: String(p.texto ?? ""), campo: String(p.elemento || "desplegable") }],
+      ["pulsar_tecla", { tecla: "Enter" }],
+    ];
+  });
+  if (ordenes.some((o) => !o)) return { pasos: [], salida: "Algún paso tiene un tipo desconocido (usa clic, doble_clic, escribir, seleccionar, tecla o esperar)." };
+  // Seguridad ANTES de empezar: si algo es de pago/banca se bloquea; si borra/envía/firma, se pide permiso para todo el lote
+  const motivos = [];
+  for (const [n, args] of ordenes) {
+    if (n === "esperar") continue;
+    const r = riesgo(n, args);
+    if (r.nivel === "bloqueado") return bloqueado(r.motivo);
+    if (r.nivel === "confirmar") motivos.push(r.motivo);
+  }
+  if (motivos.length && !opciones.confirmado) return { pasos: [], confirmar: motivos.join("; ") };
+  const pasos = [`Rellenando la pantalla: ${ordenes.length} pasos seguidos`];
+  let hechos = 0;
+  for (const [n, args] of ordenes) {
+    try {
+      if (n === "esperar") await new Promise((ok) => setTimeout(ok, args.segundos * 1000));
+      else await ejecutor.enviar(n, args);
+      hechos++;
+    } catch (e) {
+      const msg = String(e?.message || e);
+      pasos.push(`⚠️ Paso ${hechos + 1}: ${corto(msg, 100)}`);
+      let imagen;
+      try { imagen = (await ejecutor.enviar("ver_pantalla", { silencioso: true }, 20000)).imagen; } catch {}
+      return { pasos, salida: `Hechos ${hechos} de ${ordenes.length} pasos; se ha parado en el paso ${hechos + 1} (${DESCRIPCION[n] ? DESCRIPCION[n](args) : n}): ${msg}\nMira la captura adjunta y sigue desde ahí.`, imagen };
+    }
+  }
+  let imagen;
+  try { imagen = (await ejecutor.enviar("ver_pantalla", { silencioso: true }, 20000)).imagen; } catch {}
+  return { pasos, salida: `Hechos los ${hechos} pasos seguidos. Comprueba en la captura adjunta que todo está bien rellenado antes de guardar.`, imagen };
 }
 
 function cerrar() { ejecutor?.cerrar(); puente?.cerrar(); }
