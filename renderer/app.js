@@ -216,7 +216,7 @@ async function ejecutarHerramienta(nombre, a) {
 let historial = [];
 let parado = false;
 let acciones = 0;
-let proximoAviso = 30;
+let proximoAviso = 400; // solo un freno de seguridad muy alto: trabaja solo hasta terminar (se puede parar con «Parar»)
 let ultimoLoteSalida = new Set();
 
 // 💶 Cada paso reenvía el historial: solo la ÚLTIMA lectura de ventana va completa
@@ -307,7 +307,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
   let dudaPendiente = null;
   parado = false;
   acciones = 0;
-  proximoAviso = 30;
+  proximoAviso = 400;
   siATodo = false;
   aprobacionPrevia = false;
   $("enviar").hidden = true;
@@ -348,9 +348,9 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         acciones++;
       }
       if (acciones >= proximoAviso) {
-        proximoAviso += 30;
+        proximoAviso += 400;
         if (desatendido) {
-          if (acciones >= 150) { dudaPendiente = `Llevo ${acciones} acciones con «${desatendido.regla || "la tarea"}». ¿Sigo?`; parado = true; }
+          if (acciones >= 400) { dudaPendiente = `Llevo ${acciones} acciones con «${desatendido.regla || "la tarea"}». ¿Sigo?`; parado = true; }
         } else {
           const sigue = await preguntar(`Llevo ${acciones} acciones con esta tarea. ¿Sigo?`, true);
           if (!/^sí/i.test(sigue)) { parado = true; quitarIndicador(); cerrarGrupoPasos(); pintarMensaje("Vale, paro aquí. Si quieres que siga, dímelo.", "agente"); break; }

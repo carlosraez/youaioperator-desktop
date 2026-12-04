@@ -398,7 +398,7 @@ ipcMain.handle("config", () => ({
   urlExtension: CFG.urlExtension || "https://youaioperator.com/extension",
   endpoint: CFG.endpoint,
   firebaseApiKey: CFG.firebaseApiKey,
-  maxPasos: CFG.maxPasos || 250,
+  maxPasos: CFG.maxPasos || 600,
   plataforma: process.platform,
   version: app.getVersion(),
 }));
