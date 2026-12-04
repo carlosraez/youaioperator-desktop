@@ -239,7 +239,7 @@ async function ejecutarArchivo(nombre, a = {}, opciones = {}) {
       case "buscar_archivos":
         return { pasos: [`Buscando «${a.texto}» en ${a.carpeta || "Escritorio, Descargas y Documentos"}`], salida: await buscar(a.carpeta, a.texto, !!a.parcial) };
       case "leer_archivo":
-        return { pasos: [`Leyendo ${path.basename(String(a.ruta || ""))}`], salida: await require("./leer").leerArchivo(a.ruta, resolver) };
+        return { pasos: [`Leyendo ${path.basename(String(a.ruta || ""))}`], salida: await require("./leer").leerArchivo(a.ruta, resolver, a.desde) };
       case "deshacer_movimiento":
         return { pasos: ["Devolviendo archivos a su sitio"], salida: await deshacer(a.archivos) };
       case "crear_excel":

@@ -495,3 +495,5 @@ button.icono{position:relative}
 .grabando-voz{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13px;line-height:1.45;color:var(--texto-2)}
 .grabando-voz b{color:var(--texto)}
 .grabando-voz-estado{margin:0 0 8px;font-size:13px;color:#ff8a8a}
+
+.recon-enlaces{width:100%;margin:10px 0 4px;padding:8px 10px;border-radius:10px;background:var(--panel-2);border:1px solid var(--borde);color:var(--texto);font:inherit;resize:vertical}

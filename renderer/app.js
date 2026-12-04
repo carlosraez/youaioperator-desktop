@@ -1544,7 +1544,9 @@ function pintarTrabajos(r) {
   m.appendChild(grid);
   const fin = pintarMensaje("**¿Y qué es lo que más tiempo te quita cada día?** Cuéntamelo aquí abajo (o pulsa el micro y dímelo) y te digo cómo lo hago.", "agente");
   botonesEn(fin, [
-    ["🔍 Entra en mis programas y webs para conocer mi trabajo", "principal", () => conocerAFondo(r)],
+    ["📚 Estudia cómo funcionan mis programas (manuales y cursos)", "principal", () => estudiarProgramas(r)],
+    ["📎 Te paso yo cursos o manuales", "sec", () => pasarCursos()],
+    ["🔍 Entra en mis programas y webs para conocer mi trabajo", "sec", () => conocerAFondo(r)],
     ["👁️ Obsérvame trabajar unos días", "sec", async () => { await api.observarActivar(true); pintarObs(); pintarMensaje("👁️ **Modo aprendiz encendido.** Trabaja como siempre: cada minuto anoto solo qué programa y qué ventana usas (nada de teclas ni capturas; banca y contraseñas, nunca). En unas horas, en *Operador › Modo aprendiz › ¿Qué me puedes quitar?*, te digo en qué se te va el tiempo. Lo apagas cuando quieras.", "agente"); }],
     ["👀 Mira lo que tengo abierto ahora", "sec", () => mirarPantalla()],
     ["⚡ Ver la prueba de 2 minutos", "sec", () => pruebaRapida()],
@@ -1553,7 +1555,7 @@ function pintarTrabajos(r) {
   $("entrada").focus();
 }
 
-$("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconocer]")) presentarse(); if (e.target.closest("[data-presentar]")) presentacionHablada(); });
+$("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconocer]")) presentarse(); if (e.target.closest("[data-presentar]")) presentacionHablada(); if (e.target.closest("[data-cursos]")) pasarCursos(); });
 
 // Primera vez que entras: se presenta solo
 (async () => {
@@ -1825,3 +1827,94 @@ api.alEsperar((v) => {
   if (v && !avisoEspera) avisoEspera = pintarMensaje("✋ **Estás usando el ordenador.** No te quito el ratón: en cuanto lo sueltes unos segundos, sigo yo.", "agente");
   if (!v && avisoEspera) { avisoEspera.remove(); avisoEspera = null; }
 });
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 📚 ESTUDIAR TUS PROGRAMAS: antes de tocar nada, como un empleado nuevo responsable,
+// busca en internet el manual, la ayuda oficial y cursos de cada programa que usas y se hace una guía.
+// Solo investiga: no hace NINGUNA acción en el ordenador. Hasta que le enseñes, en tus programas solo mira.
+// ═══════════════════════════════════════════════════════════════════════════
+const GENERICOS = /^(Chrome|Edge|Firefox|Safari|Brave|Arc|Opera|Vivaldi|WhatsApp|WhatsApp Web|Teams|Slack|Dropbox|Google Drive|OneDrive|Tu banca online)$/;
+async function estudiarProgramas(r) {
+  const candidatos = [
+    ...r.programas.filter((p) => (p.ahora || p.ultimo) && !GENERICOS.test(p.nombre)).map((p) => p.nombre),
+    ...(r.webs || []).filter((w) => !GENERICOS.test(w.nombre)).map((w) => w.nombre),
+  ];
+  const programas = [...new Set(candidatos)].slice(0, 6);
+  if (!programas.length) { pintarMensaje("No he encontrado programas de trabajo que estudiar. Dime cuál usas y lo busco.", "agente"); return; }
+  await hacerTarea(
+    `Vas a estudiar cómo funcionan los programas de trabajo del usuario, como un empleado nuevo que se lee los manuales el primer día: ${programas.join(", ")}.\n\n` +
+    `USA SOLO buscar_web y leer_url. NO hagas ninguna acción en el ordenador (ni abras programas, ni hagas clic, ni escribas).\n\n` +
+    `Para cada programa: busca su manual o ayuda oficial y algún tutorial o curso (en español si existe) y escribe una guía práctica y corta: para qué sirve; sus menús o secciones principales; cómo se hacen paso a paso las 3-5 tareas más habituales en una oficina (p. ej. registrar una factura, dar de alta un cliente, sacar un informe); atajos de teclado útiles; errores típicos que hay que evitar. Al final de cada programa pon las fuentes (enlaces). Titula el resultado «📚 Cómo funcionan tus programas».`,
+    [], { mostrar: `📚 Estudia cómo funcionan: ${programas.join(", ")} (solo investigar, sin tocar nada)` }
+  );
+  if (ultimoResultado.estado !== "hecho" || !ultimoResultado.texto) return;
+  const guia = String(ultimoResultado.texto).slice(0, 10000);
+  const m = pintarMensaje("**¿Me guardo estas guías?** Me sirven para entender tus programas. Aun así, **no haré nada en ellos hasta que me lo enseñes** con «Enséñame» o me des tu OK.", "agente");
+  botonesEn(m, [
+    ["Sí, guárdalas", "principal", async () => {
+      try {
+        const ya = tareas.find((t) => t.nombre.startsWith("📚"));
+        await apiTareas("guardar", { id: ya?.id, nombre: "📚 Cómo funcionan tus programas", instrucciones: guia, programas });
+        await cargarTareas();
+        pintarMensaje("📚 Guardado. Ya me he estudiado tus programas. Cuando quieras, enséñame tu primera tarea con **● Enséñame**.", "agente");
+      } catch (e) { pintarMensaje(`No he podido guardarlo: ${e.message}`, "agente error"); }
+    }],
+    ["No, gracias", "sec", () => pintarMensaje("Vale, no guardo nada.", "agente")],
+  ]);
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 📎 PÁSALE CURSOS Y MANUALES: le das PDF, Word o enlaces (manual del programa, un curso,
+// vuestros procedimientos) y se los estudia como un empleado nuevo. Solo lee: no toca nada.
+// ═══════════════════════════════════════════════════════════════════════════
+async function pasarCursos() {
+  if (!$("parar").hidden || opOcupado) return;
+  const m = pintarMensaje("📎 **Pásame lo que quieras que me estudie:** el manual de tu programa, un curso, vuestros procedimientos internos… En PDF, Word o texto. También vale un **enlace** a una web o a un curso en línea.", "agente");
+  const enlaces = document.createElement("textarea");
+  enlaces.rows = 2; enlaces.className = "recon-enlaces";
+  enlaces.placeholder = "(Opcional) Pega aquí enlaces, uno por línea: https://…";
+  m.appendChild(enlaces);
+  let archivos = [];
+  const lista = textoNodo("p", "", "recon-carpetas");
+  m.appendChild(lista);
+  botonesEn(m, [
+    ["Elegir archivos", "sec", async () => {
+      archivos = await api.elegirDocumentos();
+      lista.textContent = archivos.length ? "📄 " + archivos.map((f) => f.split(/[\\/]/).pop()).join(" · ") : "";
+      estudiar.disabled = false;
+    }],
+  ]);
+  const fila = document.createElement("div"); fila.className = "demo-botones";
+  const estudiar = textoNodo("button", "Estúdiatelo", "principal"); estudiar.type = "button";
+  fila.appendChild(estudiar); m.appendChild(fila);
+  estudiar.onclick = async () => {
+    const urls = enlaces.value.split(/\s+/).filter((u) => /^https?:\/\//.test(u)).slice(0, 8);
+    if (!archivos.length && !urls.length) { enlaces.focus(); return; }
+    estudiar.disabled = true; enlaces.disabled = true;
+    const fuentes = [
+      ...archivos.map((f) => `- Archivo: ${f} (léelo entero con leer_archivo; si dice «sigue», continúa con desde=… hasta el final, como mucho 8 trozos)`),
+      ...urls.map((u) => `- Enlace: ${u} (léelo con leer_url)`),
+    ].join("\n");
+    await hacerTarea(
+      `El usuario te pasa material de formación para que aprendas, como a un empleado nuevo:\n${fuentes}\n\n` +
+      `NO hagas ninguna acción en el ordenador más allá de LEER (leer_archivo, leer_url, buscar_web si necesitas aclarar algo). Estúdiatelo y escribe tus apuntes: título del curso o manual; qué programa o proceso enseña; los procedimientos paso a paso que explica (los más útiles para una oficina primero); reglas, plazos y advertencias importantes; y qué partes no has entendido o faltan. Escribe con tus palabras, ordenado, sin copiar párrafos enteros. Titula «📚 Apuntes: <tema>».`,
+      [], { mostrar: `📎 Estúdiate esto: ${[...archivos.map((f) => f.split(/[\\/]/).pop()), ...urls].join(", ")}` }
+    );
+    if (ultimoResultado.estado !== "hecho" || !ultimoResultado.texto) return;
+    const apuntes = String(ultimoResultado.texto).slice(0, 10000);
+    const tema = (apuntes.match(/📚\s*Apuntes:\s*([^\n*]+)/) || [])[1]?.trim().slice(0, 60) || (archivos[0]?.split(/[\\/]/).pop() || "curso").replace(/\.[a-z]+$/i, "").slice(0, 60);
+    const g = pintarMensaje(`**¿Me guardo estos apuntes?** Los usaré cuando haga tareas de «${tema}». Igual que con todo: en tus programas no cambio nada hasta que me lo enseñes o me des tu OK.`, "agente");
+    botonesEn(g, [
+      ["Sí, guárdalos", "principal", async () => {
+        try {
+          await apiTareas("guardar", { nombre: `📚 Apuntes: ${tema}`.slice(0, 80), instrucciones: apuntes });
+          await cargarTareas();
+          pintarMensaje("📚 Guardado en «Lo que me has enseñado».", "agente");
+        } catch (e) { pintarMensaje(`No he podido guardarlo: ${e.message}`, "agente error"); }
+      }],
+      ["No, gracias", "sec", () => pintarMensaje("Vale, no guardo nada.", "agente")],
+    ]);
+  };
+}

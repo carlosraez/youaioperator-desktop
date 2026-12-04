@@ -285,6 +285,16 @@ ipcMain.handle("operador:elegirCarpeta", async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+// 📎 Cursos y manuales que le pasas para que aprenda (solo se leen, no se suben enteros a ningún sitio)
+ipcMain.handle("elegir:documentos", async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: "Cursos, manuales o procedimientos para que aprenda",
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: "Documentos", extensions: ["pdf", "docx", "txt", "md", "xlsx", "csv", "html", "htm"] }],
+  });
+  return r.canceled ? [] : r.filePaths.slice(0, 10);
+});
+
 // ── PRUEBA EN 2 MINUTOS: facturas de ejemplo en Documentos/DropRAG Prueba ──
 ipcMain.handle("demo:preparar", () => demo.preparar(app.getPath("documents")));
 ipcMain.handle("demo:otraFactura", () => demo.otraFactura(app.getPath("documents")));

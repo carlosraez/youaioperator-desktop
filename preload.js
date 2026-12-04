@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld("droprag", {
   demoOtraFactura: () => ipcRenderer.invoke("demo:otraFactura"),
   demoAbrir: (ruta) => ipcRenderer.invoke("demo:abrir", ruta),
   reconocer: () => ipcRenderer.invoke("reconocer"),
+  elegirDocumentos: () => ipcRenderer.invoke("elegir:documentos"),
   compartir: (v) => ipcRenderer.invoke("compartir", v),
   alEsperar: (cb) => ipcRenderer.on("operador:esperando", (_e, v) => cb(!!v)),
   observarEstado: () => ipcRenderer.invoke("observar:estado"),

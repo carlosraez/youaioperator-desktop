@@ -9,9 +9,14 @@ const path = require("path");
 const MAX_CARACTERES = 20000;
 const MAX_MB = 50;
 
-function recortar(texto) {
+// Documentos largos (manuales, cursos): se leen por trozos con «desde» (carácter de inicio)
+function recortar(texto, desde = 0) {
   const t = String(texto || "").replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
-  return t.length > MAX_CARACTERES ? t.slice(0, MAX_CARACTERES) + `\n[…documento recortado: se muestran los primeros ${MAX_CARACTERES} caracteres]` : t;
+  const ini = Math.max(0, Math.min(Number(desde) || 0, t.length));
+  const trozo = t.slice(ini, ini + MAX_CARACTERES);
+  const fin = ini + trozo.length;
+  if (ini === 0 && fin >= t.length) return trozo;
+  return `[Caracteres ${ini}–${fin} de ${t.length}]\n${trozo}` + (fin < t.length ? `\n[…sigue: vuelve a llamar a leer_archivo con desde=${fin} para leer el siguiente trozo]` : "\n[fin del documento]");
 }
 
 async function leerPdf(abs) {
@@ -64,7 +69,7 @@ async function leerXlsx(abs) {
 }
 
 // resolver: el de archivos.js (bloquea carpetas del sistema y entiende "Descargas/…")
-async function leerArchivo(ruta, resolver) {
+async function leerArchivo(ruta, resolver, desde = 0) {
   const abs = resolver(ruta);
   const st = await fs.stat(abs);
   if (st.isDirectory()) return `«${abs}» es una carpeta: usa listar_carpeta.`;
@@ -77,7 +82,7 @@ async function leerArchivo(ruta, resolver) {
   else if ([".txt", ".csv", ".md", ".json", ".xml", ".html", ".htm", ".log", ".tsv"].includes(ext)) texto = await fs.readFile(abs, "utf8");
   else if (ext === ".doc" || ext === ".xls") return `Los formatos antiguos ${ext} no se pueden leer por dentro. Ábrelo con abrir_programa y léelo con leer_ventana, o pide al usuario que lo guarde como ${ext}x.`;
   else return `No sé leer archivos ${ext || "sin extensión"} por dentro. Si es un documento, ábrelo con abrir_programa y léelo con leer_ventana o ver_pantalla.`;
-  return `Archivo: ${abs}\n${recortar(texto)}`;
+  return `Archivo: ${abs}\n${recortar(texto, desde)}`;
 }
 
 module.exports = { leerArchivo };
