@@ -1292,7 +1292,7 @@ function presentarse() {
   const m = pintarMensaje(
     "👋 **Hola, soy tu nuevo operador.**\n\n" +
     "Como cualquier persona el primer día, antes de ponerme a trabajar quiero conocer tu ordenador: **qué programas y qué webs de trabajo usas de verdad** (no solo lo que tienes instalado), dónde guardas los documentos y si puedo entrar en internet.\n\n" +
-    "Solo miro **nombres**: de programas, de archivos y de las webs de trabajo que más visitas (Gmail, tu contabilidad, tu CRM…). No abro, no copio y no envío nada: todo se queda en este ordenador.",
+    "Primero miro **nombres**: de programas, de archivos y de las webs de trabajo que más visitas. Después, para entender **a qué te dedicas**, leo por encima tus documentos más recientes (no los personales: DNI, nóminas, médicos… nunca). **Solo leo: no abro programas, no cambio, no envío y no borro nada.** Para resumirlos uso la IA en servidores de la UE, que no los guarda.",
     "agente"
   );
   botonesEn(m, [
@@ -1384,7 +1384,10 @@ function trabajosPosibles(r) {
   if (tienda.length) t.push({ i: "🛒", t: `Pedidos de ${tienda[0].nombre}`, d: `Paso los pedidos nuevos de ${tienda[0].nombre} a tu Excel o a tu programa y preparo los envíos.`, nota: `Paso los pedidos nuevos de ${tienda[0].nombre}`, web: tienda[0].web });
   const redes = de("redes");
   if (redes.length) t.push({ i: "📣", t: `Llevar tus redes (${redes.slice(0, 3).map((x) => x.nombre).join(", ")})`, d: "Preparo las publicaciones de la semana, te aviso de comentarios y mensajes que piden respuesta y te hago el resumen de cómo van. Publicar o responder, siempre con tu OK.", nota: `Preparo una publicación para ${redes[0].nombre}`, web: true });
-  if (hoja.length || facturas) t.push({ i: "📊", t: `Llevar ${hoja[0]?.nombre === "Excel" || !hoja.length ? "el Excel" : hoja[0].nombre} de gastos al día`, d: facturas ? `He visto ${facturas} documentos que parecen facturas o albaranes. Los paso a una hoja y la mantengo actualizada.` : "Paso tus facturas en PDF a una hoja con totales y la mantengo actualizada.", prueba: true });
+  const cobros = de("cobros");
+  if (cobros.length) t.push({ i: "💳", t: `Cobros de ${cobros[0].nombre} al día`, d: `Saco los cobros y las comisiones de ${cobros[0].nombre}, los paso a tu hoja de ingresos y te aviso de los que fallan.`, nota: `Paso los cobros del mes de ${cobros[0].nombre} a la hoja de ingresos`, web: true });
+  const nombreHoja = !hoja.length || hoja[0].nombre === "Excel" ? "el Excel" : /Google/.test(hoja[0].nombre) ? "la hoja de Google" : hoja[0].nombre;
+  if (hoja.length || facturas) t.push({ i: "📊", t: `Llevar ${nombreHoja} de gastos al día`, d: facturas ? `He visto ${facturas} documentos que parecen facturas o albaranes. Los paso a una hoja y la mantengo actualizada.` : "Paso tus facturas en PDF a una hoja con totales y la mantengo actualizada.", prueba: true });
   if (texto.length) t.push({ i: "📝", t: "Preparar presupuestos y cartas", d: `Con tus plantillas de ${texto[0].nombre}: los dejo hechos para que solo los revises.`, nota: `Preparo un presupuesto con mi plantilla de ${texto[0].nombre}`, web: texto[0].web });
   t.push({ i: "☀️", t: "Un resumen cada mañana", d: "A las 9:00 te dejo lo pendiente del día: correos importantes, facturas nuevas y dudas.", plantilla: "mañana" });
   return { lista: t.slice(0, 6), facturas };
@@ -1404,6 +1407,7 @@ function pintarReconocimiento(r) {
   const sinUso = r.programas.filter((p) => !p.ahora && !p.ultimo);
   if (usados.length) chips(m, "🖥️ Programas que usas", usados.map((p) => `${p.nombre} · ${cuandoUso(p)}`));
   if ((r.webs || []).length) chips(m, "🌐 Webs de trabajo que más usas (últimos 30 días)", r.webs.slice(0, 14).map((w) => w.nombre));
+  if ((r.otros || []).length) chips(m, "🧰 Otros programas que usas", r.otros.map((p) => `${p.nombre} · ${cuandoUso(p)}`));
   if (sinUso.length) chips(m, "Instalados, pero no los usas estos días", sinUso.map((p) => p.nombre));
   const navs = r.navegadores || [];
   if (navs.length) {
@@ -1422,6 +1426,32 @@ function pintarReconocimiento(r) {
   }
   alFinal();
   pintarInternet(r);
+  if ((r.recientes || []).length) leerDocumentos(r);
+  else pintarTrabajos(r);
+}
+
+// Lee por encima los documentos recientes y las webs que usa para deducir a qué se dedica (solo lectura)
+async function leerDocumentos(r) {
+  const docs = r.recientes.slice(0, 12);
+  const webs = (r.webs || []).slice(0, 12).map((w) => w.nombre).join(", ");
+  const progs = [...r.programas, ...(r.otros || [])].filter((p) => p.ahora || p.ultimo).map((p) => p.nombre).join(", ");
+  await hacerTarea(
+    `Eres un empleado nuevo conociendo el trabajo de tu jefe. Para entender A QUÉ SE DEDICA, lee por encima (con leer_archivo, solo el primer trozo de cada uno) estos documentos recientes de su ordenador:\n${docs.map((d) => `- ${d.ruta}`).join("\n")}\n\n` +
+    `Además sabes que usa estos programas: ${progs || "—"}; y estas webs de trabajo: ${webs || "—"}.\n\n` +
+    `REGLAS: solo lectura. No abras programas, no hagas clic, no muevas ni cambies archivos. Si un documento es personal (salud, nóminas, DNI, temas familiares), no lo resumas: sáltalo sin comentarlo.\n\n` +
+    `Escribe «Lo que deduzco de tu trabajo»: a qué te dedicas y en qué proyectos o productos trabajas; con qué clientes, proveedores u organismos (solo nombres de empresa); qué tipo de documentos y tareas se repiten (facturas, presupuestos, contratos, informes…); y 5 trabajos concretos que te podría quitar, de más a menos tiempo ahorrado. Sé concreto con lo que has leído y no inventes. Termina con 2-3 preguntas sobre lo que no tengas claro.`,
+    [], { mostrar: "📄 Lee por encima mis documentos recientes para entender a qué me dedico (solo leer)" }
+  );
+  if (ultimoResultado.estado === "hecho" && ultimoResultado.texto) {
+    const deduccion = String(ultimoResultado.texto).slice(0, 9000);
+    const m = pintarMensaje("**¿Lo he entendido bien?** Si es así, me lo guardo como el contexto de tu empresa. Si no, corrígeme aquí abajo (escribiendo o con el micro).", "agente");
+    botonesEn(m, [
+      ["Sí, guárdalo", "principal", () => guardarContexto(deduccion, false)],
+      ["Corregir", "sec", () => { $("entrada").value = "Corrección sobre lo que has deducido de mi trabajo: "; $("entrada").focus(); }],
+    ]);
+  }
+  // Siguiente paso natural: abrir sus programas y webs (solo mirar) para conocerlos por dentro
+  conocerAFondo(r);
   pintarTrabajos(r);
 }
 
@@ -1429,11 +1459,11 @@ function pintarReconocimiento(r) {
 // y se hace una idea de tu empresa (proveedores, clientes, tipo de documentos, lo pendiente).
 // Te enseña lo que ha entendido y solo lo guarda si tú dices que sí.
 function conocerAFondo(r) {
-  const usados = r.programas.filter((p) => (p.ahora || p.ultimo) && !["navegador", "nube"].includes(p.tipo)).map((p) => ({ nombre: p.nombre, web: false, tipo: p.tipo }));
+  const usados = [...r.programas, ...(r.otros || [])].filter((p) => (p.ahora || p.ultimo) && !["navegador", "nube"].includes(p.tipo)).map((p) => ({ nombre: p.nombre, web: false, tipo: p.tipo }));
   const webs = (r.webs || []).map((w) => ({ nombre: w.nombre, web: true, tipo: w.tipo }));
   const opciones = [...webs, ...usados].slice(0, 14);
   if (!opciones.length) { pintarMensaje("No he encontrado programas o webs de trabajo que uses estos días. Ábrelos y vuelve a pulsar **Conoce mi ordenador**.", "agente"); return; }
-  const m = pintarMensaje("🔍 **¿Dónde entro a echar un vistazo?** Entro **solo a mirar**: no hago clic en nada que cambie algo, no envío, no borro y no pago. Lo que entienda te lo enseño y solo lo guardo si me dices que sí.", "agente");
+  const m = pintarMensaje("🔍 **Ahora, como haría una persona nueva, voy a abrir tus programas y webs para conocerlos por dentro.** Marca dónde entro. Entro **solo a mirar**: no hago clic en nada que cambie algo, no envío, no borro y no pago. Lo que entienda te lo enseño y solo lo guardo si me dices que sí.", "agente");
   const lista = document.createElement("div");
   lista.className = "recon-elige";
   for (const o of opciones) {
@@ -1491,8 +1521,11 @@ function pintarInternet(r) {
     botonesEn(m, [["Descargar Chrome", "principal", () => api.abrirExterno("https://www.google.com/chrome/")]]);
     return;
   }
+  const chromeAbierto = r.programas.some((p) => (p.nombre === "Chrome" || p.nombre === "Edge") && p.ahora);
   const texto = r.chrome.extension
-    ? "🌐 **Ya tengo la llave de tu Chrome, pero ahora no está abierto.** Ábrelo (con tu cuenta iniciada en la extensión) y me conecto solo."
+    ? (chromeAbierto
+      ? "🌐 **Chrome está abierto, pero la extensión no está conectada conmigo.** Pulsa el icono de la extensión en Chrome e inicia sesión con tu misma cuenta; me conecto solo."
+      : "🌐 **Ya tengo la llave de tu Chrome, pero ahora no está abierto.** Ábrelo (con tu cuenta iniciada en la extensión) y me conecto solo.")
     : "🌐 **Para trabajar también en internet necesito entrar en tu Chrome.** Es una extensión: como darme una llave de la oficina. Se añade con un botón y la puedes quitar cuando quieras.";
   const m = pintarMensaje(texto, "agente");
   const estado = textoNodo("p", "", "recon-espera");
@@ -1532,7 +1565,8 @@ function pintarTrabajos(r) {
     else {
       b.className = "sec"; b.textContent = "● Enséñamelo";
       b.onclick = () => {
-        if (t.web && !chromeConectado) { pintarMensaje("Para esta necesito estar en tu Chrome: pulsa **Añadir a Chrome** arriba y luego vuelve a elegirla.", "agente"); return; }
+        // Para APRENDER basta con mirarte (también en Chrome). La extensión solo hace falta para hacerlo yo después.
+        if (t.web && !chromeConectado) pintarMensaje("Te miro igual mientras lo haces en Chrome. Para que luego lo haga yo solo, tendré que estar conectado a tu Chrome (la extensión con tu cuenta iniciada).", "agente");
         empezarGrabacion();
         $("grabandoNota").value = t.nota;
         pintarMensaje(`🔴 **Te estoy mirando.** Ve a ${t.t.toLowerCase().includes("web") ? "Chrome" : "tu programa"} y haz la tarea como siempre. Cuando acabes, vuelve y pulsa **Terminar**.`, "agente");
@@ -1542,13 +1576,17 @@ function pintarTrabajos(r) {
     grid.appendChild(c);
   }
   m.appendChild(grid);
-  const fin = pintarMensaje("**¿Y qué es lo que más tiempo te quita cada día?** Cuéntamelo aquí abajo (o pulsa el micro y dímelo) y te digo cómo lo hago.", "agente");
-  botonesEn(fin, [
-    ["📚 Estudia cómo funcionan mis programas (manuales y cursos)", "principal", () => estudiarProgramas(r)],
-    ["📎 Te paso yo cursos o manuales", "sec", () => pasarCursos()],
-    ["🔍 Entra en mis programas y webs para conocer mi trabajo", "sec", () => conocerAFondo(r)],
-    ["👁️ Obsérvame trabajar unos días", "sec", async () => { await api.observarActivar(true); pintarObs(); pintarMensaje("👁️ **Modo aprendiz encendido.** Trabaja como siempre: cada minuto anoto solo qué programa y qué ventana usas (nada de teclas ni capturas; banca y contraseñas, nunca). En unas horas, en *Operador › Modo aprendiz › ¿Qué me puedes quitar?*, te digo en qué se te va el tiempo. Lo apagas cuando quieras.", "agente"); }],
-    ["👀 Mira lo que tengo abierto ahora", "sec", () => mirarPantalla()],
+  // Un solo paso claro; el resto, plegado en «Más cosas»
+  const fin = pintarMensaje("**Siguiente paso: enséñame tu primera tarea.** Elige una de arriba y pulsa **● Enséñamelo**, o cuéntame aquí abajo qué es lo que más tiempo te quita (escribiendo o con el micro).", "agente");
+  const mas = document.createElement("details");
+  mas.className = "recon-mas";
+  const sum = document.createElement("summary"); sum.textContent = "Más cosas que puedo hacer para conocerte mejor";
+  mas.appendChild(sum);
+  fin.appendChild(mas);
+  botonesEn(mas, [
+    ["📚 Estudiar tus programas en internet", "sec", () => estudiarProgramas(r)],
+    ["📎 Leer cursos o manuales que me pases", "sec", () => pasarCursos()],
+    ["👁️ Observarte trabajar unos días", "sec", async () => { await api.observarActivar(true); pintarObs(); pintarMensaje("👁️ **Modo aprendiz encendido.** Trabaja como siempre: cada minuto anoto solo qué programa y qué ventana usas (nada de teclas ni capturas; banca y contraseñas, nunca). En unas horas, en *Operador › Modo aprendiz › ¿Qué me puedes quitar?*, te digo en qué se te va el tiempo. Lo apagas cuando quieras.", "agente"); }],
     ["⚡ Ver la prueba de 2 minutos", "sec", () => pruebaRapida()],
   ]);
   $("entrada").placeholder = "Ej.: cada mañana bajo las facturas del correo y las paso a ContaSol…";
@@ -1562,7 +1600,9 @@ $("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconoce
   for (let i = 0; i < 40 && $("chat").hidden; i++) await esperar(500);
   let visto = null;
   try { visto = localStorage.getItem(RECON_CLAVE); } catch {}
-  if (!$("chat").hidden && !visto && $("parar").hidden) presentarse();
+  if ($("chat").hidden) return;
+  if (mostrarAviso()) return; // primero el aviso; al aceptarlo se presenta
+  if (!visto && $("parar").hidden) presentarse();
 })();
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1751,7 +1791,7 @@ async function transcribir(blob) {
   const url = CFG.endpoint.replace(/agenteNavegadorPaso$/, "agenteDictado");
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` }, body: JSON.stringify({ audio: b64, mime: blob.type }) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  if (!r.ok) throw new Error((d.error || `Error ${r.status}`) + (d.detalle ? ` (${d.detalle})` : ""));
   return String(d.texto || "").trim();
 }
 
@@ -1789,10 +1829,18 @@ async function presentacionHablada(despuesOrdenador = false) {
   estado.remove();
   const blob = new Blob(trozos, { type: rec.mimeType || "audio/webm" });
   if (blob.size < 3000) { pintarMensaje("No te he oído nada. Si prefieres, escríbemelo aquí abajo.", "agente"); return; }
-  mostrarIndicador("Escuchándote…");
   let texto = "";
-  try { texto = await transcribir(blob); } catch (e) { quitarIndicador(); pintarMensaje(`No he podido transcribirlo: ${e.message}`, "agente error"); return; }
-  quitarIndicador();
+  for (;;) {
+    mostrarIndicador("Escuchándote…");
+    try { texto = await transcribir(blob); quitarIndicador(); break; }
+    catch (e) {
+      quitarIndicador();
+      const err = pintarMensaje(`No he podido pasar tu voz a texto: ${e.message}`, "agente error");
+      // No se pierde lo que has dicho: se puede reintentar con la misma grabación
+      const otra = await new Promise((ok) => botonesEn(err, [["Reintentar", "principal", () => ok(true)], ["Lo escribo yo", "sec", () => ok(false)]]));
+      if (!otra) { $("entrada").placeholder = "Cuéntame quién eres, a qué se dedica tu empresa y qué quieres que haga…"; $("entrada").focus(); return; }
+    }
+  }
   if (!texto) { pintarMensaje("No he entendido nada. ¿Lo intentamos otra vez?", "agente"); return; }
   await hacerTarea(
     `El usuario se ha presentado hablando, como a un empleado nuevo. Esto es lo que ha dicho (transcrito):\n«${texto.slice(0, 8000)}»\n\n` +
@@ -1801,18 +1849,20 @@ async function presentacionHablada(despuesOrdenador = false) {
   );
   if (ultimoResultado.estado !== "hecho" || !ultimoResultado.texto) return;
   const ficha = String(ultimoResultado.texto).slice(0, 9000);
+  const vacios = (ficha.match(/No has (mencionado|indicado|explicado)|Todavía no has/gi) || []).length;
+  if (vacios >= 3 || texto.split(/\s+/).length < 40) {
+    // Como una persona: con tan poco, no da por sabido nada; pregunta lo que falta
+    const q = pintarMensaje("**Me falta bastante para hacer bien mi trabajo.** ¿Me cuentas un poco más? Sobre todo **qué tareas concretas quieres que haga** y **con qué programas o webs**. Puedes hablarme otra vez o escribírmelo aquí abajo.", "agente");
+    botonesEn(q, [
+      ["🎙️ Te cuento más", "principal", () => presentacionHablada(despuesOrdenador)],
+      ["Guárdalo así de momento", "sec", () => guardarContexto(ficha, despuesOrdenador)],
+    ]);
+    $("entrada").placeholder = "Ej.: quiero que me ordenes el correo, pases las facturas a la hoja de gastos y prepares los posts de LinkedIn…";
+    return;
+  }
   const p = pintarMensaje("**¿Me lo guardo como el contexto de tu empresa?** Lo tendré presente en todo lo que haga. Lo puedes editar cuando quieras en «Lo que me has enseñado».", "agente");
   botonesEn(p, [
-    ["Sí, guárdalo", "principal", async () => {
-      try {
-        const ya = tareas.find((t) => t.nombre.startsWith("📌 Contexto"));
-        const instrucciones = ya ? `${ya.instrucciones}\n\n— Lo que me contó hablando —\n${ficha}`.slice(-10000) : ficha;
-        await apiTareas("guardar", { id: ya?.id, nombre: "📌 Contexto de mi empresa", instrucciones });
-        await cargarTareas();
-        pintarMensaje("📌 Guardado. Ya sé quién eres y cuál es mi trabajo." + (despuesOrdenador ? " Ahora, si quieres, conozco tu ordenador para ver con qué programas lo haces." : ""), "agente");
-        if (despuesOrdenador) botonesEn(document.querySelector("#log > :last-child") || p, [["🔎 Conoce mi ordenador", "principal", () => conocerOrdenador()]]);
-      } catch (e) { pintarMensaje(`No he podido guardarlo: ${e.message}`, "agente error"); }
-    }],
+    ["Sí, guárdalo", "principal", () => guardarContexto(ficha, despuesOrdenador)],
     ["No, gracias", "sec", () => pintarMensaje("Vale, no guardo nada.", "agente")],
   ]);
 }
@@ -1918,3 +1968,51 @@ async function pasarCursos() {
     ]);
   };
 }
+
+
+async function guardarContexto(ficha, despuesOrdenador) {
+  try {
+    const ya = tareas.find((t) => t.nombre.startsWith("📌 Contexto"));
+    const instrucciones = ya ? `${ya.instrucciones}\n\n— Lo que me contó hablando —\n${ficha}`.slice(-10000) : ficha;
+    await apiTareas("guardar", { id: ya?.id, nombre: "📌 Contexto de mi empresa", instrucciones });
+    await cargarTareas();
+    const m = pintarMensaje("📌 Guardado. Lo tendré presente en todo lo que haga." + (despuesOrdenador ? " Ahora, si quieres, conozco tu ordenador para ver con qué programas trabajas." : ""), "agente");
+    if (despuesOrdenador) botonesEn(m, [["🔎 Conoce mi ordenador", "principal", () => conocerOrdenador()]]);
+  } catch (e) { pintarMensaje(`No he podido guardarlo: ${e.message}`, "agente error"); }
+}
+
+
+// 🧹 EMPEZAR DE CERO: borra lo aprendido (servidor) y lo local, y se vuelve a presentar
+$("opReset").onclick = async () => {
+  if (!confirm("¿Borrar TODO lo que sabe el operador (tareas aprendidas, contexto de tu empresa, apuntes, reglas, historial y observación) y empezar de cero?\n\nNo se puede deshacer.")) return;
+  $("opReset").disabled = true; $("opReset").textContent = "Borrando…";
+  try {
+    const lista = (await apiTareas("listar")).tareas || [];
+    for (const t of lista) await apiTareas("borrar", { id: t.id }).catch(() => {});
+  } catch {}
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith("youai_")) localStorage.removeItem(k);
+  } catch {}
+  await api.resetLocal(); // reinicia la app
+};
+
+
+// ⚖️ AVISO DE RESPONSABILIDAD: se acepta una vez (queda registrado en tu cuenta con fecha y versión)
+const AVISO_VERSION = "2026-12-04";
+function mostrarAviso() {
+  let ok = null;
+  try { ok = localStorage.getItem("youai_aviso"); } catch {}
+  if (ok === AVISO_VERSION || $("chat").hidden) return false;
+  $("aviso").hidden = false;
+  return true;
+}
+$("avisoOk").onchange = () => { $("avisoAceptar").disabled = !$("avisoOk").checked; };
+$("avisoCondiciones").onclick = (e) => { e.preventDefault(); api.abrirExterno("https://youaioperator.com/terms"); };
+$("avisoAceptar").onclick = async () => {
+  try { localStorage.setItem("youai_aviso", AVISO_VERSION); } catch {}
+  $("aviso").hidden = true;
+  apiBuzon("aviso", { version: AVISO_VERSION, equipo: CFG.plataforma }).catch(() => {});
+  let visto = null;
+  try { visto = localStorage.getItem(RECON_CLAVE); } catch {}
+  if (!visto && $("parar").hidden) presentarse();
+};

@@ -62,6 +62,12 @@
         <label class="check"><input type="checkbox" id="opCompartir" checked> Si alguien está usando el ratón o el teclado, el operador espera a que lo suelte (8 segundos sin tocar nada) y sigue. Desmárcalo si este ordenador es solo para el operador.</label>
       </div>
 
+      <div class="op-sec">
+        <h3>🧹 Empezar de cero</h3>
+        <p class="wa-estado">Si se ha liado: borra todo lo que el operador sabe de ti y lo que ha hecho (tareas aprendidas, contexto de tu empresa, apuntes, reglas, historial y observación) y vuelve a presentarse. Tu cuenta y tu plan se mantienen.</p>
+        <button id="opReset" type="button" class="sec peligro-texto">Borrar todo y empezar de cero</button>
+      </div>
+
       <div class="op-sec" id="opObs">
         <h3>👁️ Modo aprendiz</h3>
         <label class="op-activo">
@@ -232,6 +238,23 @@
         </div>
       </div>
     </template>
+
+    <div id="aviso" class="aviso-resp" hidden>
+      <div class="aviso-caja">
+        <h2>Antes de empezar</h2>
+        <p>YouAI Operator es una inteligencia artificial que trabaja en tu ordenador como lo haría una persona. Por eso:</p>
+        <ul>
+          <li><b>Puede equivocarse.</b> Revisa lo importante (importes, datos fiscales, envíos a clientes u organismos) antes de darlo por bueno.</li>
+          <li><b>Tú decides.</b> Enviar, pagar, borrar o publicar siempre te lo pregunta antes. Si le das el OK, la decisión es tuya.</li>
+          <li><b>Firmas y certificados digitales</b> los pones siempre tú. El operador nunca firma en tu nombre.</li>
+          <li><b>Úsalo en tu ordenador y con tus cuentas</b>, o con las de tu empresa con su permiso, y conforme a la ley de protección de datos.</li>
+          <li><b>Para entenderte</b> lee programas, webs y documentos de tu equipo; el contenido que necesita se procesa con IA en servidores de la UE y no se usa para entrenar modelos. Lo personal (DNI, nóminas, salud…) no lo lee.</li>
+          <li>Haz <b>copias de seguridad</b> de tus datos importantes, como harías con cualquier programa.</li>
+        </ul>
+        <label class="check"><input type="checkbox" id="avisoOk"> He leído y acepto este aviso y las <a href="#" id="avisoCondiciones">condiciones de uso</a>.</label>
+        <button id="avisoAceptar" class="principal" disabled>Aceptar y empezar</button>
+      </div>
+    </div>
 
     <div id="grabando" hidden>
       <div class="grabando-cab"><span class="rec"></span><b>Grabando</b><span id="grabandoTiempo">0:00</span><span class="sep">·</span><span id="grabandoPasos">0 pasos</span></div>

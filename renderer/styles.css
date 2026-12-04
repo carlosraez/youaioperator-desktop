@@ -497,3 +497,18 @@ button.icono{position:relative}
 .grabando-voz-estado{margin:0 0 8px;font-size:13px;color:#ff8a8a}
 
 .recon-enlaces{width:100%;margin:10px 0 4px;padding:8px 10px;border-radius:10px;background:var(--panel-2);border:1px solid var(--borde);color:var(--texto);font:inherit;resize:vertical}
+
+.recon-mas{margin-top:10px}
+.recon-mas summary{cursor:pointer;color:var(--texto-2);font-size:13.5px}
+.recon-mas summary:hover{color:var(--texto)}
+
+/* Aviso de responsabilidad (primera vez) */
+.aviso-resp{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:rgba(5,6,10,.78);backdrop-filter:blur(4px);padding:20px}
+.aviso-caja{max-width:620px;max-height:90vh;overflow:auto;background:var(--panel);border:1px solid var(--borde);border-radius:18px;padding:24px 26px}
+.aviso-caja h2{margin:0 0 8px;font-size:20px}
+.aviso-caja ul{padding-left:18px;margin:10px 0 16px;display:grid;gap:8px;color:var(--texto-2)}
+.aviso-caja b{color:var(--texto)}
+.aviso-caja .check{display:flex;gap:8px;align-items:flex-start;margin-bottom:14px}
+.aviso-caja a{color:#a99dff}
+.aviso-caja button{width:100%;padding:12px;border-radius:12px;font-weight:600}
+.aviso-caja button:disabled{opacity:.5}

@@ -285,6 +285,19 @@ ipcMain.handle("operador:elegirCarpeta", async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+// 🧹 Empezar de cero: borra lo que el operador sabe y ha hecho EN ESTE ORDENADOR
+// (reglas, registro, observación, conversaciones). La sesión se mantiene.
+ipcMain.handle("reset:local", () => {
+  try { observador?.apagar(); } catch {}
+  try { operador?.activar(false); } catch {}
+  const dir = app.getPath("userData");
+  for (const f of ["operador.json", "operador-registro.json", "observacion.json"]) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+  try { fs.rmSync(path.join(dir, "conversaciones"), { recursive: true, force: true }); } catch {}
+  colaOperador.length = 0;
+  setTimeout(() => { app.relaunch(); app.exit(0); }, 400);
+  return true;
+});
+
 // 📎 Cursos y manuales que le pasas para que aprenda (solo se leen, no se suben enteros a ningún sitio)
 ipcMain.handle("elegir:documentos", async () => {
   const r = await dialog.showOpenDialog(win, {

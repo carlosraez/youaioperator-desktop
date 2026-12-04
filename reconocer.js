@@ -125,6 +125,26 @@ function extensionInstalada(ids) {
   return false;
 }
 
+// Documentos recientes (para entender a qué te dedicas). Se excluyen los personales o sensibles por el nombre.
+const PERSONAL = /dni|nie|pasaporte|passport|m[eé]dic|salud|analític|receta|n[oó]mina|vida laboral|hipoteca|extracto|contraseñ|password|certificado digital|\.p12|\.pfx/i;
+function documentosRecientes(max = 15) {
+  const casa = os.homedir();
+  const dirs = ["Desktop", "Escritorio", "Documents", "Documentos", "Downloads", "Descargas"].map((d) => path.join(casa, d)).filter((d) => fs.existsSync(d));
+  const lista = [];
+  const recorrer = (dir, nivel) => {
+    for (const e of leerDir(dir)) {
+      if (e.name.startsWith(".")) continue;
+      const ruta = path.join(dir, e.name);
+      if (e.isDirectory()) { if (nivel < 2 && !/^(node_modules|Library|AppData|\.git)$/.test(e.name)) recorrer(ruta, nivel + 1); continue; }
+      if (!/\.(pdf|docx|xlsx|csv|txt|md)$/i.test(e.name) || PERSONAL.test(e.name)) continue;
+      try { const st = fs.statSync(ruta); if (st.size < 30 * 1048576) lista.push({ ruta, nombre: e.name, mtime: st.mtimeMs }); } catch {}
+      if (lista.length > 3000) return;
+    }
+  };
+  dirs.forEach((d) => recorrer(d, 0));
+  return lista.sort((a, b) => b.mtime - a.mtime).slice(0, max);
+}
+
 // Carpetas de trabajo: cuántos documentos de cada tipo hay (solo nombres, hasta 2 niveles)
 function mirarCarpetas() {
   const casa = os.homedir();
@@ -235,6 +255,10 @@ const WEBS = [
   [/(^|\.)studio\.youtube\.com$/, "YouTube Studio", "redes"],
   [/(^|\.)business\.google\.com$/, "Perfil de empresa de Google", "redes"],
   [/(^|\.)stripe\.com$/, "Stripe", "cobros"],
+  [/(^|\.)github\.com$/, "GitHub", "desarrollo"],
+  [/(^|\.)vercel\.com$/, "Vercel", "desarrollo"],
+  [/console\.firebase\.google\.com$/, "Firebase", "desarrollo"],
+  [/(^|\.)figma\.com$/, "Figma", "diseno"],
   [/(^|\.)canva\.com$/, "Canva", "diseno"],
   [/bbva\.es$|bancosantander\.es$|santander\.es$|caixabank\.es$|bankinter\.com$|bancsabadell\.com$|ing\.es$|kutxabank\.es$|unicajabanco\.es$|ibercaja\.es$|abanca\.com$|cajamar\.es$|bancamarch\.es$|openbank\.es$|ruralvia\.com$/, "Tu banca online", "banca"],
 ];
@@ -332,6 +356,14 @@ async function reconocer({ idsExtension = [], chromeConectado = false } = {}) {
     p.ultimo = u?.ultimo || 0;
   }
   programas.sort((a, b) => (b.ahora - a.ahora) || (b.ultimo - a.ultimo));
+  // Otros programas que usas y no están en el catálogo (p. ej. VS Code, Figma, Terminal): solo el nombre
+  const conocidos = new Set(programas.map((p) => p.nombre.toLowerCase()));
+  const RUIDO = /helper|agent|updater|daemon|service|launcher|crash|login|loginwindow|finder|systemsettings|system settings|preferencias|ajustes|dock|spotlight|notification|control ?center|textinputmenu|siri|universalcontrol|wallpaper|electron|youai|claude|^python|^node|^java$/i;
+  const otros = [...uso.entries()]
+    .filter(([n, u]) => (u.ahora || u.ultimo) && !RUIDO.test(n) && !conocidos.has(n.toLowerCase()) && !CATALOGO.some((c) => c.re.test(n)))
+    .sort((a, b) => (b[1].ahora - a[1].ahora) || ((b[1].ultimo || 0) - (a[1].ultimo || 0)))
+    .slice(0, 12)
+    .map(([nombre, u]) => ({ nombre, tipo: "otro", ahora: !!u.ahora, ultimo: u.ultimo || 0 }));
   const { webs, navegadores } = websDeTrabajo();
   const carpetas = mirarCarpetas();
   const tieneChrome = programas.some((p) => p.nombre === "Chrome" || p.nombre === "Edge") || navegadores.some((n) => n.nombre === "Chrome" || n.nombre === "Edge");
@@ -340,6 +372,8 @@ async function reconocer({ idsExtension = [], chromeConectado = false } = {}) {
     equipo: os.hostname(),
     totalProgramas: nombres.length,
     programas,
+    otros,
+    recientes: documentosRecientes(),
     webs,
     navegadores,
     carpetas,
