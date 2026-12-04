@@ -66,7 +66,7 @@ function factura(f) {
 }
 
 function preparar(documentos) {
-  const raiz = path.join(documentos, "DropRAG Prueba");
+  const raiz = path.join(documentos, "YouAI Prueba");
   const carpeta = path.join(raiz, "Facturas");
   fs.mkdirSync(carpeta, { recursive: true });
   for (const f of FACTURAS) {
@@ -78,7 +78,7 @@ function preparar(documentos) {
 
 // Deja caer una factura nueva en la carpeta (para ver al operador saltar solo)
 function otraFactura(documentos) {
-  const carpeta = path.join(documentos, "DropRAG Prueba", "Facturas");
+  const carpeta = path.join(documentos, "YouAI Prueba", "Facturas");
   fs.mkdirSync(carpeta, { recursive: true });
   let ruta = path.join(carpeta, EXTRA.archivo), n = 2;
   while (fs.existsSync(ruta)) ruta = path.join(carpeta, EXTRA.archivo.replace(".pdf", ` (${n++}).pdf`));

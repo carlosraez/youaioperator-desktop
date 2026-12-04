@@ -402,7 +402,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
     ultimoResultado = { estado: "error", texto: e.message };
     if (e.comprar) {
       const m = pintarMensaje(`💳 ${e.message}`, "agente");
-      botonesEn(m, [["Ver planes", "principal", () => window.open("https://droprag.ai/desktop#precios")]]);
+      botonesEn(m, [["Ver planes", "principal", () => api.abrirExterno("https://youaioperator.com/#precios")]]);
     } else pintarMensaje(`Error: ${e.message}`, "agente error");
   } finally {
     quitarIndicador();
@@ -663,8 +663,8 @@ function pintarChrome(v) {
   $("estadoChrome").classList.toggle("on", chromeConectado);
   $("estadoChrome").querySelector(".txt").textContent = chromeConectado ? "Chrome conectado" : "Chrome sin conectar";
   $("estadoChrome").title = chromeConectado
-    ? "El agente puede trabajar en tus webs con la extensión DropRAG Agente."
-    : "Abre Chrome con la extensión DropRAG Agente y tu cuenta iniciada para que el agente trabaje también en webs.";
+    ? "El operador puede trabajar en tus webs con la extensión de Chrome."
+    : "Abre Chrome con la extensión del operador y tu cuenta iniciada para que también trabaje en webs.";
 }
 api.alCambiarNavegador(pintarChrome);
 api.navegadorEstado().then(pintarChrome).catch(() => {});
@@ -1238,7 +1238,7 @@ async function pruebaRapida() {
   try { d = await api.demoPreparar(); } catch (e) { pintarMensaje(`No he podido preparar la prueba: ${e.message}`, "agente error"); return; }
   ponerModo("agente");
   historial = []; convId = null; $("log").innerHTML = "";
-  pintarMensaje("⚡ **Prueba en 2 minutos**\n\nHe dejado 5 facturas de ejemplo en *Documentos › DropRAG Prueba › Facturas*. Ahora las leo una a una y las paso a un Excel. Mira cómo trabaja 👇", "agente");
+  pintarMensaje("⚡ **Prueba en 2 minutos**\n\nHe dejado 5 facturas de ejemplo en *Documentos › YouAI Prueba › Facturas*. Ahora las leo una a una y las paso a un Excel. Mira cómo trabaja 👇", "agente");
   await hacerTarea(
     `Lee con leer_archivo las facturas PDF de la carpeta «${d.carpeta}» (son 5). Crea con crear_excel el archivo «${d.excel}» (modo "nuevo", hoja "Facturas") con las columnas Fecha, Proveedor, NIF, Nº factura, Concepto, Base, IVA, Total: una fila por factura, con totales en Base, IVA y Total. Comprueba que la suma de los totales cuadra con los PDF, abre el Excel con abrir_programa para que lo vea y dime en dos frases qué has hecho y cuánto suman.`,
     [], { mostrar: "Pasa las 5 facturas de la carpeta a un Excel" }
