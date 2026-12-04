@@ -29,13 +29,15 @@
       "preload.js",
       "config.js",
       "executor/**",
-      "renderer/**"
+      "renderer/**",
+      "build/icon.png"
     ],
     "asarUnpack": [
       "executor/uia.ps1"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "build/icon.png"
     },
     "nsis": {
       "oneClick": false,
@@ -50,7 +52,8 @@
       "extendInfo": {
         "NSAppleEventsUsageDescription": "YouAI Operator controla los programas que le pidas para hacer tus tareas.",
         "NSMicrophoneUsageDescription": "YouAI Operator usa el micrófono solo mientras mantienes pulsado el botón de dictar."
-      }
+      },
+      "icon": "build/icon.png"
     },
     "dmg": {
       "title": "YouAI Operator"
@@ -63,7 +66,11 @@
         "repo": "youaioperator-desktop",
         "releaseType": "release"
       }
-    ]
+    ],
+    "directories": {
+      "buildResources": "build"
+    },
+    "icon": "build/icon.png"
   },
   "dependencies": {
     "exceljs": "^4.4.0",

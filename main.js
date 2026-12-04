@@ -30,6 +30,7 @@ function crearVentana() {
   const { workArea } = screen.getPrimaryDisplay();
   const ancho = 440;
   win = new BrowserWindow({
+    icon: path.join(__dirname, "build", "icon.png"),
     width: ancho,
     height: workArea.height,
     x: workArea.x + workArea.width - ancho,
@@ -394,6 +395,7 @@ ipcMain.handle("abrir:accesibilidad", () => {
   return true;
 });
 
+app.whenReady().then(() => { if (process.platform === "darwin" && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, "build", "icon.png")); } catch {} } });
 app.whenReady().then(() => {
   // Solo la ventana de la app puede pedir el micrófono (para dictar); nada más
   session.defaultSession.setPermissionRequestHandler((wc, permiso, cb, detalles) => {
