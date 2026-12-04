@@ -27,6 +27,8 @@ jobs:
     needs: prueba-windows
     strategy:
       fail-fast: false
+      # De uno en uno: si Windows y Mac publican a la vez, GitHub crea dos «releases» duplicadas
+      max-parallel: 1
       matrix:
         include:
           - os: windows-latest
