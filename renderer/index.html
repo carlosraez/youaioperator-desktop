@@ -56,6 +56,16 @@
         <span><b id="opActivoTxt">Apagado</b><small>Encendido, vigila tus carpetas y tu agenda y trabaja solo. Deja la app abierta (puedes minimizarla).</small></span>
       </label>
 
+      <div class="op-sec" id="opWa">
+        <h3>📱 WhatsApp</h3>
+        <label class="wa-nombre">Nombre de tu operador <input id="waNombre" maxlength="30" placeholder="Alex"></label>
+        <small class="wa-nota">Así se presenta cuando escribe por WhatsApp.</small>
+        <p id="waEstado" class="wa-estado">Escríbele por WhatsApp lo que necesites y lo hace en este ordenador. Si tiene una duda, te la pregunta en el móvil.</p>
+        <div id="waMoviles"></div>
+        <div id="waCodigo" class="wa-codigo" hidden></div>
+        <button id="waConectar" type="button" class="principal">Conectar mi WhatsApp</button>
+      </div>
+
       <div id="opDudasCaja" class="op-sec" hidden>
         <h3>Dudas pendientes <span id="opDudasN" class="badge"></span></h3>
         <div id="opDudas"></div>

@@ -480,3 +480,12 @@ button.icono{position:relative}
 .recon-trabajo small{display:block;color:var(--texto-2);font-size:12.5px;line-height:1.45;margin-top:2px}
 .recon-trabajo button{align-self:center;white-space:nowrap;padding:8px 12px;border-radius:10px;font-weight:600}
 .conocer-ordenador{margin-top:10px}
+
+/* 📱 WhatsApp del operador */
+.wa-nombre{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--texto-2)}
+.wa-nombre input{flex:1;min-width:0}
+.wa-nota{display:block;color:var(--texto-3);font-size:12px;margin:2px 0 8px}
+.wa-estado{color:var(--texto-2);font-size:13px;margin:6px 0}
+.wa-movil{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border-radius:10px;background:var(--panel-2);border:1px solid var(--borde);margin:4px 0;font-size:13px}
+.wa-codigo{margin:8px 0;padding:12px;border-radius:12px;background:var(--panel-2);border:1px dashed var(--acento);font-size:13px;line-height:1.5}
+.wa-codigo b.cod{display:block;font-size:22px;letter-spacing:3px;margin:4px 0}

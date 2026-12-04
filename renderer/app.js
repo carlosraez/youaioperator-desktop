@@ -1081,7 +1081,7 @@ $("opForm").onsubmit = async (e) => {
 $("opActivo").onchange = async () => { await api.opActivar($("opActivo").checked); refrescarOperador(); siguienteOperador(); };
 $("opParteHora").onchange = () => api.opParteHora($("opParteHora").value);
 $("opVerParte").onclick = async () => { $("panelOperador").hidden = true; pintarParte(await api.opParte()); };
-$("operadorBtn").onclick = () => { $("panelOperador").hidden = !$("panelOperador").hidden; if (!$("panelOperador").hidden) refrescarOperador(); };
+$("operadorBtn").onclick = () => { $("panelOperador").hidden = !$("panelOperador").hidden; if (!$("panelOperador").hidden) { refrescarOperador(); if (typeof pintarWa === "function") pintarWa(); } };
 $("cerrarOperador").onclick = () => { $("panelOperador").hidden = true; };
 
 function pintarParte(p) {
@@ -1114,12 +1114,17 @@ async function siguienteOperador() {
     await hacerTarea(texto, [], { desatendido: true, regla: t.regla, mostrar: `🤖 ${t.regla} · ${t.motivo}` });
     const r = ultimoResultado;
     await api.opAnotar({ id: t.id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
-    if (r.estado === "duda") api.opAviso(`Tengo una duda · ${t.regla}`, r.pregunta);
+    if (r.estado === "duda") {
+      api.opAviso(`Tengo una duda · ${t.regla}`, r.pregunta);
+      // Y al móvil, para contestar desde donde estés
+      if ((waInfo?.moviles || []).length) apiBuzon("avisar", { duda: true, dudaId: t.id, titulo: t.regla, texto: String(r.pregunta || "") }).catch(() => {});
+    }
     if (r.estado === "error") api.opAviso(`No he podido · ${t.regla}`, r.texto);
   } finally {
     opOcupado = false;
     refrescarOperador();
     setTimeout(siguienteOperador, 1500);
+    setTimeout(() => typeof siguienteWa === "function" && siguienteWa(), 1500);
   }
 }
 
@@ -1135,7 +1140,11 @@ async function responderDuda(e, respuesta) {
     await api.opAnotar({ id: e.id, estado: "trabajando", convId });
     await hacerTarea(`Respuesta a tu pregunta «${e.pregunta}»: ${respuesta}\n\nSigue con la tarea donde la dejaste.`, [], { desatendido: true, regla: e.regla, mostrar: respuesta });
     const r = ultimoResultado;
-    await api.opAnotar({ id: e.id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
+    if (e.wa) await cerrarWa(e.id, e.wa, e.waEncargo, r);
+    else {
+      await api.opAnotar({ id: e.id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
+      if (r.estado === "duda" && (waInfo?.moviles || []).length) apiBuzon("avisar", { duda: true, dudaId: e.id, titulo: e.regla, texto: String(r.pregunta || "") }).catch(() => {});
+    }
   } finally {
     opOcupado = false;
     refrescarOperador();
@@ -1452,3 +1461,116 @@ $("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconoce
   try { visto = localStorage.getItem(RECON_CLAVE); } catch {}
   if (!$("chat").hidden && !visto && $("parar").hidden) presentarse();
 })();
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 📱 WHATSAPP: tu equipo le escribe por WhatsApp y el operador lo hace en este ordenador.
+// Las dudas le llegan al móvil y se contestan desde ahí. Solo móviles vinculados pueden darle encargos.
+// ═══════════════════════════════════════════════════════════════════════════
+const colaWa = [];
+let waInfo = null;
+
+async function apiBuzon(op, datos = {}) {
+  const url = CFG.endpoint.replace(/agenteNavegadorPaso$/, "operadorBuzon");
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
+    body: JSON.stringify({ op, ...datos }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  return d;
+}
+
+async function pintarWa() {
+  try { waInfo = await apiBuzon("estado"); } catch { waInfo = null; }
+  if (!waInfo) { $("waEstado").textContent = "No puedo conectar con el servidor ahora mismo."; return; }
+  $("waNombre").value = waInfo.nombre || "";
+  const cm = $("waMoviles"); cm.innerHTML = "";
+  for (const tel of waInfo.moviles || []) {
+    const d = document.createElement("div"); d.className = "wa-movil";
+    d.appendChild(textoNodo("span", `✅ +${tel}`));
+    const x = textoNodo("button", "Quitar", "enlace peligro-texto"); x.type = "button";
+    x.onclick = async () => { if (confirm(`¿Desconectar +${tel}?`)) { await apiBuzon("desvincular", { telefono: tel }).catch(() => {}); pintarWa(); } };
+    d.appendChild(x); cm.appendChild(d);
+  }
+  $("waConectar").textContent = (waInfo.moviles || []).length ? "Conectar otro móvil" : "Conectar mi WhatsApp";
+  if (!waInfo.configurado) $("waEstado").textContent = "El WhatsApp del operador aún no está activado en el servidor.";
+}
+
+$("waNombre").addEventListener("change", async () => {
+  try { const r = await apiBuzon("nombre", { nombre: $("waNombre").value }); $("waNombre").value = r.nombre; } catch {}
+});
+$("waConectar").onclick = async () => {
+  try {
+    const { codigo, numero } = await apiBuzon("codigo");
+    const caja = $("waCodigo"); caja.hidden = false; caja.innerHTML = "";
+    caja.appendChild(textoNodo("span", "Desde tu móvil, manda este mensaje por WhatsApp" + (numero ? ` al +${numero}` : "") + ":"));
+    caja.appendChild(textoNodo("b", `VINCULAR ${codigo}`, "cod"));
+    if (numero) {
+      const a = document.createElement("button"); a.type = "button"; a.className = "sec"; a.textContent = "Abrir WhatsApp con el mensaje";
+      a.onclick = () => api.abrirExterno(`https://wa.me/${numero}?text=${encodeURIComponent("VINCULAR " + codigo)}`);
+      caja.appendChild(a);
+    }
+    caja.appendChild(textoNodo("small", " Caduca en 15 minutos."));
+    // Comprobamos cada pocos segundos si ya está vinculado
+    let n = 0;
+    const antes = (waInfo?.moviles || []).length;
+    const t = setInterval(async () => {
+      if (++n > 60) return clearInterval(t);
+      const e = await apiBuzon("estado").catch(() => null);
+      if (e && (e.moviles || []).length > antes) { clearInterval(t); caja.hidden = true; pintarWa(); pintarMensaje(`📱 **WhatsApp conectado.** Ya puedes escribirle a ${e.nombre} desde el móvil.`, "agente"); }
+    }, 5000);
+  } catch (e) { alert(e.message); }
+};
+
+// Recoge encargos y respuestas del móvil (y deja un latido para saber que el ordenador está encendido)
+async function recogerWa() {
+  if ($("chat").hidden) return;
+  let r;
+  try { r = await apiBuzon("recoger"); } catch { return; }
+  for (const m of r.mensajes || []) colaWa.push(m);
+  if (colaWa.length) siguienteWa();
+}
+setInterval(recogerWa, 15000);
+setTimeout(recogerWa, 4000);
+
+async function siguienteWa() {
+  if (opOcupado || !appLibre() || !colaWa.length) return;
+  const m = colaWa.shift();
+  if (m.tipo === "respuesta") {
+    const est = await api.opEstado().catch(() => null);
+    const duda = est?.registro.find((e) => e.id === m.dudaId && e.estado === "duda");
+    if (duda) await responderDuda(duda, m.texto);
+    setTimeout(siguienteWa, 1500);
+    return;
+  }
+  // Encargo nuevo desde WhatsApp
+  opOcupado = true;
+  const id = "wa-" + m.id;
+  try {
+    if (modo !== "agente") ponerModo("agente");
+    historial = []; convId = nuevoIdConv(); convTitulo = `📱 ${m.texto.slice(0, 50)}`;
+    $("log").innerHTML = "";
+    await api.opAnotar({ id, regla: `📱 WhatsApp +${m.de}`, motivo: "encargo por WhatsApp", estado: "trabajando", convId, wa: m.de, waEncargo: m.id });
+    refrescarOperador();
+    const texto = `[Encargo recibido por WhatsApp de un móvil autorizado de la empresa]\n\n${m.texto}\n\n` +
+      `(Trabajas sin nadie delante. Si te falta un dato o necesitas permiso para enviar, pagar o borrar, pregúntalo con preguntar_usuario o confirmar_con_usuario: la pregunta le llegará por WhatsApp y la tarea quedará en pausa. No adivines. Al terminar, resume en 2-3 frases qué has hecho, para mandárselo por WhatsApp.)`;
+    await hacerTarea(texto, [], { desatendido: true, regla: "WhatsApp", mostrar: `📱 ${m.texto}` });
+    await cerrarWa(id, m.de, m.id, ultimoResultado);
+  } finally {
+    opOcupado = false;
+    refrescarOperador();
+    setTimeout(siguienteWa, 1500);
+    setTimeout(siguienteOperador, 1500);
+  }
+}
+
+// Al terminar (o pausarse) una tarea: anota y avisa por WhatsApp
+async function cerrarWa(id, movil, encargoId, r) {
+  await api.opAnotar({ id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
+  const limpio = (t) => String(t || "").replace(/\[ref[^\]]*\]/g, "").trim();
+  if (r.estado === "duda") await apiBuzon("avisar", { a: movil, duda: true, dudaId: id, encargoId, texto: limpio(r.pregunta) }).catch(() => {});
+  else if (r.estado === "error") await apiBuzon("avisar", { a: movil, encargoId, texto: `⚠️ No he podido terminarlo: ${limpio(r.texto).slice(0, 600)}` }).catch(() => {});
+  else await apiBuzon("avisar", { a: movil, encargoId, texto: `✅ Hecho.\n\n${limpio(r.texto).slice(0, 1500)}` }).catch(() => {});
+}
+setTimeout(() => { if (!$("chat").hidden) pintarWa(); }, 3000);

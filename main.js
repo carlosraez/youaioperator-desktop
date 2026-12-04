@@ -358,7 +358,7 @@ ipcMain.handle("reconocer", async () => {
 // Enlaces externos permitidos (tienda de la extensión, web, descargar Chrome)
 ipcMain.handle("abrir:externo", (_e, url) => {
   const u = String(url || "");
-  if (/^https:\/\/(chromewebstore\.google\.com|microsoftedge\.microsoft\.com|(www\.)?youaioperator\.com|(www\.)?droprag\.ai|www\.google\.com\/chrome)\//.test(u)) { shell.openExternal(u); return true; }
+  if (/^https:\/\/(chromewebstore\.google\.com|microsoftedge\.microsoft\.com|(www\.)?youaioperator\.com|(www\.)?droprag\.ai|www\.google\.com\/chrome|wa\.me)\//.test(u)) { shell.openExternal(u); return true; }
   return false;
 });
 
