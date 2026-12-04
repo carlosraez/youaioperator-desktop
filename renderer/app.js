@@ -1259,3 +1259,196 @@ async function activarOperadorDemo(d) {
 }
 
 $("log").addEventListener("click", (e) => { if (e.target.closest("[data-prueba]")) pruebaRapida(); });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 🔎 PRIMER DÍA: el operador conoce tu ordenador, como una persona nueva en la oficina.
+// Pide permiso, mira qué programas usas y dónde están tus papeles (solo nombres),
+// se conecta a internet (extensión de Chrome) y te propone sus primeros trabajos.
+// ═══════════════════════════════════════════════════════════════════════════
+const RECON_CLAVE = "youai_reconocido_v1";
+
+function presentarse() {
+  if (!$("parar").hidden || opOcupado) return;
+  ponerModo("agente");
+  historial = []; convId = null; $("log").innerHTML = "";
+  const m = pintarMensaje(
+    "👋 **Hola, soy tu nuevo operador.**\n\n" +
+    "Como cualquier persona el primer día, antes de ponerme a trabajar quiero conocer tu ordenador: **qué programas usas, dónde guardas los documentos y si puedo entrar en internet**.\n\n" +
+    "Solo miro **nombres** de programas y archivos. No abro, no copio y no envío ningún documento.",
+    "agente"
+  );
+  botonesEn(m, [
+    ["Vale, conoce mi ordenador", "principal", () => conocerOrdenador()],
+    ["Ahora no", "sec", () => { try { localStorage.setItem(RECON_CLAVE, "aplazado"); } catch {} ponerBienvenida(); pintarTareas(); }],
+  ]);
+}
+
+function listaPasos(div, textos) {
+  const ul = document.createElement("ul");
+  ul.className = "recon-pasos";
+  const items = textos.map((t) => { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); return li; });
+  div.appendChild(ul);
+  alFinal();
+  return items;
+}
+
+async function conocerOrdenador() {
+  const m = pintarMensaje("🔎 **Conociendo tu ordenador…**", "agente");
+  const pasos = listaPasos(m, ["Mirando qué programas tienes instalados", "Buscando tus carpetas de trabajo", "Comprobando si puedo entrar en internet (Chrome)", "Pensando en qué te puedo ayudar"]);
+  pasos[0].classList.add("en-curso");
+  let r;
+  try {
+    const [res] = await Promise.all([api.reconocer(), esperar(1400)]);
+    r = res;
+  } catch (e) {
+    pasos[0].classList.replace("en-curso", "mal");
+    pintarMensaje(`No he podido mirar el ordenador: ${e.message}. Puedes enseñarme una tarea directamente con **● Enséñame**.`, "agente error");
+    return;
+  }
+  for (let i = 0; i < pasos.length; i++) {
+    pasos[i].classList.remove("en-curso"); pasos[i].classList.add("ok");
+    if (pasos[i + 1]) { pasos[i + 1].classList.add("en-curso"); await esperar(650); }
+  }
+  try { localStorage.setItem(RECON_CLAVE, String(Date.now())); } catch {}
+  await esperar(300);
+  pintarReconocimiento(r);
+}
+
+const GRUPOS = [
+  ["contabilidad", "🧾 Contabilidad y facturación", ["contabilidad", "facturacion", "nominas"]],
+  ["erp", "🗂️ Gestión / ERP", ["erp"]],
+  ["crm", "🤝 CRM y clientes", ["crm", "soporte"]],
+  ["oficina", "📊 Oficina", ["hoja", "texto", "presentacion", "pdf"]],
+  ["correo", "📬 Correo y mensajes", ["correo", "mensajes"]],
+  ["web", "🌐 Navegadores", ["navegador"]],
+  ["firma", "🏛️ Firma y certificados", ["firma"]],
+  ["nube", "☁️ Nube", ["nube"]],
+];
+
+function chips(div, titulo, lista) {
+  if (!lista.length) return;
+  const g = document.createElement("div");
+  g.className = "recon-grupo";
+  g.appendChild(textoNodo("span", titulo, "recon-tit"));
+  const c = document.createElement("div");
+  c.className = "recon-chips";
+  for (const n of lista) c.appendChild(textoNodo("span", n, "recon-chip"));
+  g.appendChild(c);
+  div.appendChild(g);
+}
+
+function trabajosPosibles(r) {
+  const de = (...tipos) => r.programas.filter((p) => tipos.includes(p.tipo)).map((p) => p.nombre);
+  const conta = de("contabilidad", "facturacion");
+  const erp = de("erp");
+  const crm = de("crm");
+  const hoja = de("hoja");
+  const correo = de("correo");
+  const texto = de("texto");
+  const firma = de("firma");
+  const facturas = r.carpetas.reduce((s, c) => s + c.facturas, 0);
+  const pdfs = r.carpetas.reduce((s, c) => s + c.pdf, 0);
+  const t = [];
+  if (conta.length) t.push({ i: "🧾", t: `Pasar las facturas a ${conta[0]}`, d: `Cada factura que llegue, por correo o a una carpeta, la meto en ${conta[0]} como lo haces tú.`, nota: `Contabilizo una factura de compra en ${conta[0]}` });
+  if (correo.length) t.push({ i: "📬", t: "Sacar las facturas del correo", d: `Reviso ${correo[0]} cada media hora y guardo las facturas y documentos en su carpeta. Sin contestar ni borrar nada.`, plantilla: "correo" });
+  if (hoja.length || facturas) t.push({ i: "📊", t: "Llevar el Excel de gastos al día", d: facturas ? `He visto ${facturas} documentos que parecen facturas o albaranes. Los paso a un Excel y lo mantengo actualizado.` : `Paso tus facturas en PDF a un Excel con totales y lo mantengo actualizado.`, prueba: true });
+  if (erp.length) t.push({ i: "🗂️", t: `Registrar pedidos en ${erp[0]}`, d: `Los pedidos que lleguen los doy de alta en ${erp[0]}: cliente, artículos y cantidades.`, nota: `Doy de alta un pedido en ${erp[0]}` });
+  if (crm.length) t.push({ i: "🤝", t: `Tener ${crm[0]} al día`, d: `Paso a ${crm[0]} los correos, llamadas y presupuestos de cada cliente.`, nota: `Actualizo un cliente en ${crm[0]} con su último correo` });
+  if (texto.length) t.push({ i: "📝", t: "Preparar presupuestos y cartas", d: `Con tus plantillas de ${texto[0]}: los dejo hechos para que solo los revises.`, nota: `Preparo un presupuesto con mi plantilla de ${texto[0]}` });
+  if (firma.length) t.push({ i: "🏛️", t: "Dejar trámites listos para firmar", d: "Facturas electrónicas y formularios preparados. La firma con tu certificado la pones siempre tú.", nota: "Preparo una factura electrónica para firmarla" });
+  if (r.chrome.instalado) t.push({ i: "🌐", t: "Descargar facturas de las webs de proveedores", d: "Entro en el área de clientes de tus proveedores y bajo las facturas y albaranes del mes.", nota: "Descargo las facturas del mes de la web de un proveedor", web: true });
+  t.push({ i: "☀️", t: "Un resumen cada mañana", d: "A las 9:00 te dejo lo pendiente del día: correos importantes, facturas nuevas y dudas.", plantilla: "mañana" });
+  return { lista: t.slice(0, 6), pdfs, facturas };
+}
+
+function pintarReconocimiento(r) {
+  const sistema = r.plataforma === "darwin" ? "Mac" : r.plataforma === "win32" ? "PC" : "ordenador";
+  const m = pintarMensaje(`**Ya conozco tu ${sistema}.** Esto es lo que he visto:`, "agente");
+  for (const [, titulo, tipos] of GRUPOS) chips(m, titulo, r.programas.filter((p) => tipos.includes(p.tipo)).map((p) => p.nombre));
+  if (!r.programas.length) m.appendChild(textoNodo("p", `He visto ${r.totalProgramas} programas, pero ninguno que conozca de oficina. No pasa nada: me enseñas el tuyo y aprendo a usarlo.`));
+  const conDocs = r.carpetas.filter((c) => c.total);
+  if (conDocs.length) {
+    const p = document.createElement("p");
+    p.className = "recon-carpetas";
+    p.textContent = "📁 " + conDocs.map((c) => `${c.nombre}: ${c.pdf} PDF, ${c.excel} Excel, ${c.word} Word${c.facturas ? ` (${c.facturas} parecen facturas o albaranes)` : ""}`).join(" · ");
+    m.appendChild(p);
+  }
+  alFinal();
+  pintarInternet(r);
+  pintarTrabajos(r);
+}
+
+// Internet: la extensión es la "llave" para que el operador entre en tu Chrome
+function pintarInternet(r) {
+  if (r.chrome.conectado || chromeConectado) { pintarMensaje("🌐 **Internet: listo.** Estoy conectado a tu Chrome, así que también puedo trabajar en webs.", "agente"); return; }
+  if (!r.chrome.instalado) {
+    const m = pintarMensaje("🌐 **Para trabajar en internet necesito Chrome** (o Edge) y no lo veo instalado. Con él puedo entrar en webs de proveedores, portales y tu correo web.", "agente");
+    botonesEn(m, [["Descargar Chrome", "principal", () => api.abrirExterno("https://www.google.com/chrome/")]]);
+    return;
+  }
+  const texto = r.chrome.extension
+    ? "🌐 **Ya tengo la llave de tu Chrome, pero ahora no está abierto.** Ábrelo (con tu cuenta iniciada en la extensión) y me conecto solo."
+    : "🌐 **Para trabajar también en internet necesito entrar en tu Chrome.** Es una extensión: como darme una llave de la oficina. Se añade con un botón y la puedes quitar cuando quieras.";
+  const m = pintarMensaje(texto, "agente");
+  const estado = textoNodo("p", "", "recon-espera");
+  let esperando = false;
+  const marcar = (v) => {
+    if (!v || !esperando) return;
+    esperando = false;
+    estado.textContent = "";
+    pintarMensaje("✅ **Ya estoy en tu Chrome.** Ahora puedo trabajar en tus programas y en internet.", "agente");
+  };
+  api.alCambiarNavegador(marcar);
+  const lista = r.chrome.extension
+    ? [["Ya lo he abierto", "principal", () => { esperando = true; estado.textContent = "Esperando a Chrome…"; api.navegadorEstado().then(marcar); }]]
+    : [["Añadir a Chrome", "principal", () => { esperando = true; estado.textContent = "Te he abierto la página. Pulsa «Añadir a Chrome» y vuelve aquí: me conecto solo."; api.abrirExterno(CFG.urlExtension); }],
+       ["Ahora no", "sec", () => {}]];
+  botonesEn(m, lista);
+  m.appendChild(estado);
+}
+
+function pintarTrabajos(r) {
+  const { lista } = trabajosPosibles(r);
+  const m = pintarMensaje("**Por lo que veo, esto te lo puedo quitar de encima.** Elige uno y enséñamelo una vez haciéndolo tú; a partir de ahí lo hago yo:", "agente");
+  const grid = document.createElement("div");
+  grid.className = "recon-trabajos";
+  for (const t of lista) {
+    const c = document.createElement("div");
+    c.className = "recon-trabajo";
+    c.appendChild(textoNodo("span", t.i, "recon-ico"));
+    const info = document.createElement("div");
+    info.appendChild(textoNodo("b", t.t));
+    info.appendChild(textoNodo("small", t.d));
+    c.appendChild(info);
+    const b = document.createElement("button");
+    b.type = "button";
+    if (t.prueba) { b.className = "principal"; b.textContent = "Verlo ahora"; b.onclick = () => pruebaRapida(); }
+    else if (t.plantilla) { b.className = "sec"; b.textContent = "Activar"; b.onclick = () => { $("panelOperador").hidden = false; abrirFormOp(PLANTILLAS[t.plantilla]); }; }
+    else {
+      b.className = "sec"; b.textContent = "● Enséñamelo";
+      b.onclick = () => {
+        if (t.web && !chromeConectado) { pintarMensaje("Para esta necesito estar en tu Chrome: pulsa **Añadir a Chrome** arriba y luego vuelve a elegirla.", "agente"); return; }
+        empezarGrabacion();
+        $("grabandoNota").value = t.nota;
+        pintarMensaje(`🔴 **Te estoy mirando.** Ve a ${t.t.toLowerCase().includes("web") ? "Chrome" : "tu programa"} y haz la tarea como siempre. Cuando acabes, vuelve y pulsa **Terminar**.`, "agente");
+      };
+    }
+    c.appendChild(b);
+    grid.appendChild(c);
+  }
+  m.appendChild(grid);
+  const fin = pintarMensaje("**¿Y qué es lo que más tiempo te quita cada día?** Cuéntamelo aquí abajo (o pulsa el micro y dímelo) y te digo cómo lo hago.", "agente");
+  botonesEn(fin, [["⚡ Prefiero ver primero la prueba de 2 minutos", "sec", () => pruebaRapida()]]);
+  $("entrada").placeholder = "Ej.: cada mañana bajo las facturas del correo y las paso a ContaSol…";
+  $("entrada").focus();
+}
+
+$("log").addEventListener("click", (e) => { if (e.target.closest("[data-reconocer]")) presentarse(); });
+
+// Primera vez que entras: se presenta solo
+(async () => {
+  for (let i = 0; i < 40 && $("chat").hidden; i++) await esperar(500);
+  let visto = null;
+  try { visto = localStorage.getItem(RECON_CLAVE); } catch {}
+  if (!$("chat").hidden && !visto && $("parar").hidden) presentarse();
+})();

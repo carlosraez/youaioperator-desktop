@@ -13,6 +13,8 @@ const acciones = require("./executor");
 const CFG = require("./config");
 const { Operador } = require("./operador");
 const demo = require("./demo");
+const { reconocer } = require("./reconocer");
+const { IDS_EXTENSION } = require("./executor/puente-navegador");
 
 let win = null;
 
@@ -347,7 +349,21 @@ ipcMain.handle("sesion:borrar", () => {
   return true;
 });
 
+// 🔎 Primer día: el operador conoce el ordenador (solo nombres de programas y archivos)
+ipcMain.handle("reconocer", async () => {
+  let conectado = false;
+  try { conectado = !!acciones.navegadorConectado(); } catch {}
+  return reconocer({ idsExtension: IDS_EXTENSION, chromeConectado: conectado });
+});
+// Enlaces externos permitidos (tienda de la extensión, web, descargar Chrome)
+ipcMain.handle("abrir:externo", (_e, url) => {
+  const u = String(url || "");
+  if (/^https:\/\/(chromewebstore\.google\.com|microsoftedge\.microsoft\.com|(www\.)?youaioperator\.com|(www\.)?droprag\.ai|www\.google\.com\/chrome)\//.test(u)) { shell.openExternal(u); return true; }
+  return false;
+});
+
 ipcMain.handle("config", () => ({
+  urlExtension: CFG.urlExtension || "https://youaioperator.com/extension",
   endpoint: CFG.endpoint,
   firebaseApiKey: CFG.firebaseApiKey,
   maxPasos: CFG.maxPasos || 250,
