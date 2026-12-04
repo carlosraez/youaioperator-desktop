@@ -1,0 +1,45 @@
+# YouAI Operator · repo público carlosraez/youaioperator-desktop
+# Al subir un tag v* compila los instaladores de Windows y Mac y los publica en Releases.
+# No necesita ningún token: usa el GITHUB_TOKEN que GitHub da a cada ejecución.
+name: Instaladores
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Prueba real en un Windows de GitHub: reconocimiento del ordenador, ventana activa y carga de módulos
+  prueba-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+      - run: node prueba-windows.js
+
+  instaladores:
+    needs: prueba-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            destino: --win nsis --x64
+          - os: macos-latest
+            destino: --mac dmg --arm64 --x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx electron-builder ${{ matrix.destino }} --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: false
