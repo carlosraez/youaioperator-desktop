@@ -337,7 +337,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         body: JSON.stringify({ input: historial, tarea, tareaId, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; throw err; }
+      if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; err.pausa = r.status === 402 || r.status === 429 || r.status >= 500; throw err; }
       historial.push(...(d.output || []));
       ultimoLoteSalida = new Set(d.output || []);
 
@@ -400,6 +400,8 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
     if (!parado) pintarMensaje(`He llegado al máximo de ${CFG.maxPasos} pasos. Dime "sigue" si quieres que continúe.`, "agente");
   } catch (e) {
     ultimoResultado = { estado: "error", texto: e.message };
+    // Tarea cortada a medias (límite, pago, fallo del servidor): se apunta para seguir justo ahí
+    if (e.pausa || /Failed to fetch|NetworkError/i.test(e.message)) { try { localStorage.setItem("youai_pendiente", JSON.stringify({ convId, cuando: Date.now(), tarea: String(convTitulo || "").slice(0, 80) })); } catch {} }
     if (e.comprar) {
       const m = pintarMensaje(`💳 ${e.message}`, "agente");
       botonesEn(m, [["Ver planes", "principal", () => api.abrirExterno("https://youaioperator.com/#precios")]]);
@@ -2016,3 +2018,40 @@ $("avisoAceptar").onclick = async () => {
   try { visto = localStorage.getItem(RECON_CLAVE); } catch {}
   if (!visto && $("parar").hidden) presentarse();
 };
+
+
+// ⏯️ TAREA A MEDIAS: si se cortó (límite, pago o red), al volver se retoma en la MISMA conversación,
+// con todo lo que ya había hecho, en vez de empezar de cero.
+async function retomarPendiente(forzar = false) {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem("youai_pendiente") || "null"); } catch {}
+  if (!p?.convId) return false;
+  if (!forzar && Date.now() - p.cuando > 3 * 86400000) { try { localStorage.removeItem("youai_pendiente"); } catch {} return false; }
+  const m = pintarMensaje(`⏯️ **Tenía una tarea a medias${p.tarea ? `: «${p.tarea}»` : ""}.** Se cortó antes de terminar. ¿Sigo justo donde lo dejé?`, "agente");
+  botonesEn(m, [
+    ["Sí, sigue donde lo dejaste", "principal", async () => {
+      try { localStorage.removeItem("youai_pendiente"); } catch {}
+      await abrirConversacion(p.convId);
+      await hacerTarea("Se cortó la tarea a medias. Sigue EXACTAMENTE donde lo dejaste: revisa lo que ya hiciste en esta conversación y NO repitas pasos ya hechos.", [], { mostrar: "⏯️ Sigue donde lo dejaste" });
+    }],
+    ["No, déjalo", "sec", () => { try { localStorage.removeItem("youai_pendiente"); } catch {} }],
+  ]);
+  return true;
+}
+// Si escribes «sigue» en una conversación nueva y hay algo a medias, se retoma la de verdad
+const _enviarOriginal = $("enviar").onclick;
+$("enviar").onclick = async () => {
+  const t = $("entrada").value.trim().toLowerCase();
+  if (/^(sigue|continúa|continua|sigue donde lo dejaste)\.?$/.test(t) && historial.length === 0) {
+    let p = null; try { p = JSON.parse(localStorage.getItem("youai_pendiente") || "null"); } catch {}
+    if (p?.convId) {
+      $("entrada").value = "";
+      try { localStorage.removeItem("youai_pendiente"); } catch {}
+      await abrirConversacion(p.convId);
+      await hacerTarea("Se cortó la tarea a medias. Sigue EXACTAMENTE donde lo dejaste: revisa lo que ya hiciste en esta conversación y NO repitas pasos ya hechos.", [], { mostrar: "⏯️ Sigue donde lo dejaste" });
+      return;
+    }
+  }
+  return _enviarOriginal();
+};
+setTimeout(() => { if (!$("chat").hidden && $("aviso").hidden) retomarPendiente(); }, 4500);
