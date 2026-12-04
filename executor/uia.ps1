@@ -25,11 +25,38 @@ public static class W32 {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint acceso, bool heredar, uint pid);
+  [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr proceso, uint acceso, out IntPtr token);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  // ¿El programa de esa ventana se ejecuta como administrador (y nosotros no)? Entonces Windows ignora nuestros clics y teclas.
+  public static bool Elevado(IntPtr h) {
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    IntPtr p = OpenProcess(0x1000, false, pid);
+    if (p == IntPtr.Zero) return Marshal.GetLastWin32Error() == 5;
+    IntPtr t; bool ok = OpenProcessToken(p, 0x8, out t);
+    int err = Marshal.GetLastWin32Error();
+    if (ok) CloseHandle(t);
+    CloseHandle(p);
+    return !ok && err == 5;
+  }
 }
 "@
 # Coordenadas reales aunque la pantalla esté escalada al 125 % / 150 %
 [W32]::SetProcessDPIAware() | Out-Null
+$script:soyAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# Si el programa va como administrador y nosotros no, Windows descarta nuestros clics sin avisar: lo decimos claro
+function Comprobar-Permisos([IntPtr]$h) {
+  if ($script:soyAdmin) { return }
+  if ([W32]::Elevado($h)) {
+    throw "«$(Nombre-Ventana $h)» se está ejecutando como ADMINISTRADOR y Windows no deja que otro programa le haga clic ni escriba en él. Solución (una vez): cierra YouAI Operator y ábrelo con botón derecho › «Ejecutar como administrador». Díselo al usuario con estas palabras y espera."
+  }
+}
 
 $AE = [System.Windows.Automation.AutomationElement]
 $TW = [System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -213,6 +240,7 @@ function Elemento($ref) {
 }
 
 function Clic($ref, [bool]$doble) {
+  Comprobar-Permisos (Objetivo)
   $e = Elemento $ref
   $nombre = $e.Current.Name
   # Primero "por dentro" (sin mover el ratón ni quitar el foco al usuario)
@@ -258,9 +286,25 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho) {
   $px = [double]$x; $py = [double]$y
   if ($px -lt 0 -or $py -lt 0 -or $px -gt $c.w -or $py -gt $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
   $sx = [int]($c.x + $px / $c.k); $sy = [int]($c.y + $py / $c.k)
+  Comprobar-Permisos $c.h
   Activar $c.h
   [W32]::SetCursorPos($sx, $sy) | Out-Null
   Start-Sleep -Milliseconds 80
+  # ¿Qué hay de verdad bajo el ratón? Si otra ventana tapa el punto, no se hace clic a ciegas
+  $pt = New-Object W32+POINT; $pt.X = $sx; $pt.Y = $sy
+  $debajo = [W32]::GetAncestor([W32]::WindowFromPoint($pt), 2)
+  if ($debajo -ne [IntPtr]::Zero -and $debajo -ne $c.h) {
+    $pidA = 0; $pidB = 0
+    [W32]::GetWindowThreadProcessId($debajo, [ref]$pidA) | Out-Null
+    [W32]::GetWindowThreadProcessId($c.h, [ref]$pidB) | Out-Null
+    if ($pidA -ne $pidB) {
+      Activar $c.h
+      Start-Sleep -Milliseconds 150
+      $debajo = [W32]::GetAncestor([W32]::WindowFromPoint($pt), 2)
+      [W32]::GetWindowThreadProcessId($debajo, [ref]$pidA) | Out-Null
+      if ($pidA -ne $pidB) { throw "En ese punto hay otra ventana encima («$(Nombre-Ventana $debajo)»), no la de trabajo. Activa la ventana correcta con activar_ventana o maximízala y vuelve a mirar con ver_pantalla." }
+    }
+  }
   $abajo = if ($derecho) { 0x8 } else { 0x2 }; $arriba = if ($derecho) { 0x10 } else { 0x4 }
   $veces = if ($doble) { 2 } else { 1 }
   for ($i = 0; $i -lt $veces; $i++) {
@@ -274,6 +318,7 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho) {
 }
 
 function Teclear([string]$t) {
+  Comprobar-Permisos (Objetivo)
   Activar (Objetivo)
   Pegar-Texto $t
   return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
@@ -288,6 +333,7 @@ function Pegar-Texto([string]$t) {
 }
 
 function Escribir($ref, [string]$texto, [bool]$borrar) {
+  Comprobar-Permisos (Objetivo)
   $e = Elemento $ref
   if ($e.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: es un campo de contraseña. Las contraseñas las escribe el usuario." }
   # Primero "por dentro": se fija el valor del campo sin teclado ni portapapeles
@@ -330,6 +376,7 @@ $TECLAS = @{
 }
 
 function Pulsar-Tecla([string]$tecla) {
+  Comprobar-Permisos (Objetivo)
   $partes = @($tecla -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
   if ($partes.Count -eq 0) { throw "Tecla vacía." }
   $mods = ''

@@ -428,8 +428,16 @@ ipcMain.handle("compartir", (_e, v) => { if (typeof v === "boolean") compartir =
 ipcMain.handle("accion", async (_e, nombre, args, opciones) => {
   const n = String(nombre);
   if (compartir && ACCIONES_PANTALLA.has(n)) await esperarOrdenadorLibre();
+  // Mientras hace clic, nuestra ventana deja pasar el ratón y no se queda encima de todo:
+  // si la app tapa el programa (p. ej. con «Siempre visible»), los clics irían a la app y no al programa
+  const pantalla = ACCIONES_PANTALLA.has(n) && win && !win.isDestroyed();
+  const encima = pantalla && win.isAlwaysOnTop();
+  if (pantalla) { win.setIgnoreMouseEvents(true); if (encima) win.setAlwaysOnTop(false); }
   try { return await acciones.ejecutarAccion(n, args || {}, opciones || {}); }
-  finally { if (ACCIONES_PANTALLA.has(n)) ultimaAccionPropia = Date.now(); }
+  finally {
+    if (ACCIONES_PANTALLA.has(n)) ultimaAccionPropia = Date.now();
+    if (pantalla && !win.isDestroyed()) { win.setIgnoreMouseEvents(false); if (encima) win.setAlwaysOnTop(true); }
+  }
 });
 
 ipcMain.handle("encima", (_e, valor) => { win?.setAlwaysOnTop(!!valor); return !!valor; });

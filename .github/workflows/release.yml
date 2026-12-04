@@ -22,6 +22,15 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node prueba-windows.js
+      # El ejecutor de Windows (PowerShell + C#) compila y responde a una orden real
+      - name: Probar el ejecutor de Windows
+        shell: pwsh
+        run: |
+          $orden = '{"id":1,"accion":"listar_ventanas","args":{}}'
+          $salida = $orden | powershell.exe -NoProfile -ExecutionPolicy Bypass -File executor/uia.ps1 0
+          Write-Output $salida
+          if ($LASTEXITCODE -ne 0 -and -not $salida) { throw "El ejecutor de Windows no arranca" }
+          if (-not ($salida -match '"id":1')) { throw "El ejecutor de Windows no ha respondido" }
 
   instaladores:
     needs: prueba-windows
