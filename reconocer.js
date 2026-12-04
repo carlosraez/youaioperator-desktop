@@ -162,17 +162,186 @@ function mirarCarpetas() {
   return res;
 }
 
+// ── Lo que USAS de verdad (no solo lo instalado) ─────────────────────────────
+// Mac: apps abiertas ahora + apps usadas en los últimos 30 días (Spotlight).
+// Windows: ventanas abiertas ahora + programas ejecutados (UserAssist) con su última fecha.
+async function usoProgramas() {
+  const uso = new Map(); // nombre del programa → { ahora: bool, ultimo: ms }
+  const marcar = (n, datos) => { if (!n) return; const k = n.trim(); uso.set(k, { ...(uso.get(k) || {}), ...datos }); };
+  if (process.platform === "darwin") {
+    const ps = await ejecutar("ps", ["-axo", "comm"]);
+    for (const l of ps.split("\n")) { const m = l.match(/\/([^/]+)\.app\/Contents\/MacOS\//); if (m) marcar(m[1], { ahora: true, ultimo: Date.now() }); }
+    const recientes = await ejecutar("mdfind", ["-onlyin", "/Applications", "-onlyin", "/System/Applications", "kMDItemContentType == 'com.apple.application-bundle' && kMDItemLastUsedDate >= $time.today(-30)"]);
+    for (const ruta of recientes.split("\n").filter(Boolean)) {
+      const n = path.basename(ruta).replace(/\.app$/, "");
+      const f = await ejecutar("mdls", ["-name", "kMDItemLastUsedDate", "-raw", ruta], 3000);
+      const ms = Date.parse(f.replace(" +0000", "Z").replace(" ", "T"));
+      marcar(n, { ultimo: Math.max(uso.get(n)?.ultimo || 0, isNaN(ms) ? Date.now() - 86400000 : ms) });
+    }
+  } else if (process.platform === "win32") {
+    const ps = [
+      "$ErrorActionPreference='SilentlyContinue';",
+      "Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { 'AHORA|' + $_.ProcessName + '|' + $_.Description }",
+      "$k='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count';",
+      "$v=Get-Item $k; foreach($n in $v.GetValueNames()){ $d=$v.GetValue($n); if($d -is [byte[]] -and $d.Length -ge 68){",
+      " $r=-join ($n.ToCharArray() | ForEach-Object { $c=[int]$_; if($c -ge 65 -and $c -le 90){[char](65+($c-65+13)%26)} elseif($c -ge 97 -and $c -le 122){[char](97+($c-97+13)%26)} else {$_} });",
+      " $veces=[BitConverter]::ToInt32($d,4); $ft=[BitConverter]::ToInt64($d,60); if($ft -gt 0 -and $veces -gt 0){ 'USADO|' + $r + '|' + [DateTime]::FromFileTimeUtc($ft).ToString('o') + '|' + $veces } } }",
+    ].join(" ");
+    const out = await ejecutar("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+    for (const l of out.split(/\r?\n/)) {
+      const [tipo, a, b, c] = l.split("|");
+      if (tipo === "AHORA") { marcar(b || a, { ahora: true, ultimo: Date.now() }); if (b && a) marcar(a, { ahora: true, ultimo: Date.now() }); }
+      if (tipo === "USADO" && a) {
+        const n = path.basename(a).replace(/\.(exe|lnk)$/i, "");
+        const ms = Date.parse(b);
+        if (!isNaN(ms) && Date.now() - ms < 60 * 86400000) marcar(n, { ultimo: Math.max(uso.get(n)?.ultimo || 0, ms), veces: Number(c) || 1 });
+      }
+    }
+  }
+  return uso;
+}
+
+// Webs de TRABAJO que más usas (Chrome/Edge). Solo se cuentan las de esta lista; el resto del historial ni se mira.
+const WEBS = [
+  [/(^|\.)mail\.google\.com$/, "Gmail", "correo"],
+  [/outlook\.(office|office365|live)\.com$/, "Outlook (web)", "correo"],
+  [/(^|\.)holded\.com$/, "Holded", "contabilidad"],
+  [/a3innuva|wolterskluwer/, "a3innuva", "contabilidad"],
+  [/(^|\.)quipuapp\.com$|getquipu/, "Quipu", "contabilidad"],
+  [/(^|\.)contasimple\.com$/, "Contasimple", "contabilidad"],
+  [/(^|\.)(salesforce|force|lightning\.force)\.com$/, "Salesforce", "crm"],
+  [/(^|\.)hubspot\.com$/, "HubSpot", "crm"],
+  [/(^|\.)zoho\.(com|eu)$/, "Zoho", "crm"],
+  [/(^|\.)pipedrive\.com$/, "Pipedrive", "crm"],
+  [/(^|\.)odoo\.com$/, "Odoo", "erp"],
+  [/(^|\.)docs\.google\.com$/, "Google Docs y Sheets", "hoja"],
+  [/(^|\.)drive\.google\.com$/, "Google Drive", "nube"],
+  [/(^|\.)notion\.so$/, "Notion", "texto"],
+  [/(^|\.)zendesk\.com$/, "Zendesk", "soporte"],
+  [/(^|\.)atlassian\.net$/, "Jira", "soporte"],
+  [/(^|\.)myshopify\.com$|admin\.shopify\.com/, "Shopify", "tienda"],
+  [/sellercentral\.amazon/, "Amazon Seller Central", "tienda"],
+  [/(^|\.)factorialhr\.(com|es)$/, "Factorial", "rrhh"],
+  [/agenciatributaria\.(gob\.)?es$/, "Agencia Tributaria", "portal"],
+  [/seg-social\.(gob\.)?es$|importass/, "Seguridad Social", "portal"],
+  [/(^|\.)face\.gob\.es$/, "FACe", "portal"],
+  [/(^|\.)web\.whatsapp\.com$/, "WhatsApp Web", "mensajes"],
+  [/(^|\.)linkedin\.com$/, "LinkedIn", "redes"],
+  [/(^|\.)business\.facebook\.com$|(^|\.)adsmanager\.facebook\.com$/, "Meta Business Suite", "redes"],
+  [/(^|\.)instagram\.com$/, "Instagram", "redes"],
+  [/(^|\.)facebook\.com$/, "Facebook", "redes"],
+  [/(^|\.)(x|twitter)\.com$/, "X (Twitter)", "redes"],
+  [/(^|\.)tiktok\.com$/, "TikTok", "redes"],
+  [/(^|\.)studio\.youtube\.com$/, "YouTube Studio", "redes"],
+  [/(^|\.)business\.google\.com$/, "Perfil de empresa de Google", "redes"],
+  [/(^|\.)stripe\.com$/, "Stripe", "cobros"],
+  [/(^|\.)canva\.com$/, "Canva", "diseno"],
+  [/bbva\.es$|bancosantander\.es$|santander\.es$|caixabank\.es$|bankinter\.com$|bancsabadell\.com$|ing\.es$|kutxabank\.es$|unicajabanco\.es$|ibercaja\.es$|abanca\.com$|cajamar\.es$|bancamarch\.es$|openbank\.es$|ruralvia\.com$/, "Tu banca online", "banca"],
+];
+
+// Todos los navegadores habituales: Chrome, Edge, Brave, Arc, Vivaldi, Opera (mismo formato), Firefox y Safari
+function perfilesNavegador() {
+  const casa = os.homedir();
+  const mac = process.platform === "darwin";
+  const app = mac ? path.join(casa, "Library/Application Support") : (process.env.LOCALAPPDATA || "");
+  const roam = mac ? app : (process.env.APPDATA || "");
+  const chromium = mac
+    ? [["Chrome", "Google/Chrome"], ["Edge", "Microsoft Edge"], ["Brave", "BraveSoftware/Brave-Browser"], ["Arc", "Arc/User Data"], ["Vivaldi", "Vivaldi"], ["Opera", "com.operasoftware.Opera"]]
+    : [["Chrome", "Google\\Chrome\\User Data"], ["Edge", "Microsoft\\Edge\\User Data"], ["Brave", "BraveSoftware\\Brave-Browser\\User Data"], ["Vivaldi", "Vivaldi\\User Data"], ["Opera", "..\\Roaming\\Opera Software\\Opera Stable"]];
+  const res = [];
+  for (const [nav, rel] of chromium) {
+    const base = path.join(app, rel);
+    if (fs.existsSync(path.join(base, "History"))) res.push({ nav, tipo: "chromium", dir: base }); // Opera: perfil único
+    for (const p of leerDir(base)) if (p.isDirectory() && /^(Default|Profile \d+)$/.test(p.name)) res.push({ nav, tipo: "chromium", dir: path.join(base, p.name) });
+  }
+  const ff = mac ? path.join(app, "Firefox/Profiles") : path.join(roam, "Mozilla\\Firefox\\Profiles");
+  for (const p of leerDir(ff)) if (p.isDirectory() && fs.existsSync(path.join(ff, p.name, "places.sqlite"))) res.push({ nav: "Firefox", tipo: "firefox", dir: path.join(ff, p.name) });
+  if (mac && fs.existsSync(path.join(casa, "Library/Safari"))) res.push({ nav: "Safari", tipo: "safari", dir: path.join(casa, "Library/Safari") });
+  return res;
+}
+
+// Lee el historial de los últimos 30 días de cada navegador. Solo se quedan las webs de la lista WEBS.
+function websDeTrabajo() {
+  const cuenta = new Map(); // nombre → { nombre, tipo, visitas, navegadores }
+  const navegadores = new Map(); // navegador → { leido: bool, motivo? }
+  const sumar = (host, n, nav) => {
+    for (const [re, nombre, tipo] of WEBS) if (re.test(host)) {
+      const c = cuenta.get(nombre) || { nombre, tipo, visitas: 0, navegadores: [] };
+      c.visitas += n; if (!c.navegadores.includes(nav)) c.navegadores.push(nav);
+      cuenta.set(nombre, c); return;
+    }
+  };
+  let sqlite = null;
+  try { sqlite = require("node:sqlite"); } catch {}
+  const hace30 = Date.now() - 30 * 86400000;
+  const CONSULTA = {
+    chromium: { fichero: "History", sql: "SELECT url, visit_count AS n FROM urls WHERE last_visit_time > ? ORDER BY visit_count DESC LIMIT 5000", desde: (hace30 + 11644473600000) * 1000 },
+    firefox: { fichero: "places.sqlite", sql: "SELECT url, visit_count AS n FROM moz_places WHERE last_visit_date > ? ORDER BY visit_count DESC LIMIT 5000", desde: hace30 * 1000 },
+    safari: { fichero: "History.db", sql: "SELECT i.url AS url, COUNT(v.id) AS n FROM history_items i JOIN history_visits v ON v.history_item = i.id WHERE v.visit_time > ? GROUP BY i.id ORDER BY n DESC LIMIT 5000", desde: hace30 / 1000 - 978307200 },
+  };
+  for (const perf of perfilesNavegador()) {
+    const q = CONSULTA[perf.tipo];
+    const estado = navegadores.get(perf.nav) || { leido: false };
+    if (sqlite?.DatabaseSync) {
+      // Se copia porque el navegador tiene el archivo bloqueado mientras está abierto
+      const copia = path.join(os.tmpdir(), `youai-hist-${process.pid}-${Math.random().toString(36).slice(2)}.db`);
+      try {
+        fs.copyFileSync(path.join(perf.dir, q.fichero), copia);
+        for (const extra of ["-wal"]) { try { fs.copyFileSync(path.join(perf.dir, q.fichero + extra), copia + extra); } catch {} }
+        const db = new sqlite.DatabaseSync(copia, { readOnly: true });
+        for (const f of db.prepare(q.sql).all(q.desde)) { try { sumar(new URL(f.url).hostname, Number(f.n) || 1, perf.nav); } catch {} }
+        db.close();
+        estado.leido = true;
+      } catch (e) {
+        if (!estado.leido) estado.motivo = /EPERM|EACCES|operation not permitted/i.test(String(e?.message || e)) ? "permiso" : "no se pudo leer";
+      } finally { for (const x of ["", "-wal", "-shm"]) { try { fs.unlinkSync(copia + x); } catch {} } }
+    }
+    // Sin historial legible: los marcadores (Chromium) como pista
+    if (!estado.leido && perf.tipo === "chromium") {
+      try {
+        const bm = JSON.parse(fs.readFileSync(path.join(perf.dir, "Bookmarks"), "utf8"));
+        const recorrer = (n) => { if (!n) return; if (n.url) { try { sumar(new URL(n.url).hostname, 3, perf.nav); } catch {} } (n.children || []).forEach(recorrer); };
+        Object.values(bm.roots || {}).forEach(recorrer);
+      } catch {}
+    }
+    navegadores.set(perf.nav, estado);
+  }
+  return {
+    webs: [...cuenta.values()].filter((c) => c.visitas >= 2).sort((a, b) => b.visitas - a.visitas),
+    navegadores: [...navegadores].map(([nombre, e]) => ({ nombre, ...e })),
+  };
+}
+
 async function reconocer({ idsExtension = [], chromeConectado = false } = {}) {
   const inicio = Date.now();
-  const nombres = await programasInstalados();
-  const programas = clasificar(nombres);
+  const [nombres, uso] = await Promise.all([programasInstalados(), usoProgramas()]);
+  // Lo que está en uso también cuenta aunque no salga como instalado (programas portátiles, apps del sistema)
+  const programas = clasificar([...new Set([...nombres, ...uso.keys()])]);
+  // ¿Lo usas? Buscamos su nombre entre lo abierto ahora y lo usado en los últimos días
+  const usoDe = (p) => {
+    let mejor = null;
+    for (const [n, u] of uso) {
+      const c = CATALOGO.find((x) => x.re.test(n) && (x.nombre || n) === p.nombre) || (n.toLowerCase().includes(p.nombre.toLowerCase().split(" ")[0]) ? {} : null);
+      if (c && (!mejor || (u.ultimo || 0) > (mejor.ultimo || 0) || u.ahora)) mejor = { ...(mejor || {}), ...u, ahora: !!(u.ahora || mejor?.ahora) };
+    }
+    return mejor;
+  };
+  for (const p of programas) {
+    const u = usoDe(p);
+    p.ahora = !!u?.ahora;
+    p.ultimo = u?.ultimo || 0;
+  }
+  programas.sort((a, b) => (b.ahora - a.ahora) || (b.ultimo - a.ultimo));
+  const { webs, navegadores } = websDeTrabajo();
   const carpetas = mirarCarpetas();
-  const tieneChrome = programas.some((p) => p.nombre === "Chrome" || p.nombre === "Edge");
+  const tieneChrome = programas.some((p) => p.nombre === "Chrome" || p.nombre === "Edge") || navegadores.some((n) => n.nombre === "Chrome" || n.nombre === "Edge");
   return {
     plataforma: process.platform,
     equipo: os.hostname(),
     totalProgramas: nombres.length,
     programas,
+    webs,
+    navegadores,
     carpetas,
     chrome: { instalado: tieneChrome, extension: chromeConectado || extensionInstalada(idsExtension), conectado: chromeConectado },
     ms: Date.now() - inicio,

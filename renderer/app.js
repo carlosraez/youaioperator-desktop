@@ -1081,7 +1081,7 @@ $("opForm").onsubmit = async (e) => {
 $("opActivo").onchange = async () => { await api.opActivar($("opActivo").checked); refrescarOperador(); siguienteOperador(); };
 $("opParteHora").onchange = () => api.opParteHora($("opParteHora").value);
 $("opVerParte").onclick = async () => { $("panelOperador").hidden = true; pintarParte(await api.opParte()); };
-$("operadorBtn").onclick = () => { $("panelOperador").hidden = !$("panelOperador").hidden; if (!$("panelOperador").hidden) { refrescarOperador(); if (typeof pintarWa === "function") pintarWa(); } };
+$("operadorBtn").onclick = () => { $("panelOperador").hidden = !$("panelOperador").hidden; if (!$("panelOperador").hidden) { refrescarOperador(); if (typeof pintarWa === "function") pintarWa(); if (typeof pintarObs === "function") pintarObs(); } };
 $("cerrarOperador").onclick = () => { $("panelOperador").hidden = true; };
 
 function pintarParte(p) {
@@ -1282,8 +1282,8 @@ function presentarse() {
   historial = []; convId = null; $("log").innerHTML = "";
   const m = pintarMensaje(
     "👋 **Hola, soy tu nuevo operador.**\n\n" +
-    "Como cualquier persona el primer día, antes de ponerme a trabajar quiero conocer tu ordenador: **qué programas usas, dónde guardas los documentos y si puedo entrar en internet**.\n\n" +
-    "Solo miro **nombres** de programas y archivos. No abro, no copio y no envío ningún documento.",
+    "Como cualquier persona el primer día, antes de ponerme a trabajar quiero conocer tu ordenador: **qué programas y qué webs de trabajo usas de verdad** (no solo lo que tienes instalado), dónde guardas los documentos y si puedo entrar en internet.\n\n" +
+    "Solo miro **nombres**: de programas, de archivos y de las webs de trabajo que más visitas (Gmail, tu contabilidad, tu CRM…). No abro, no copio y no envío nada: todo se queda en este ordenador.",
     "agente"
   );
   botonesEn(m, [
@@ -1303,7 +1303,7 @@ function listaPasos(div, textos) {
 
 async function conocerOrdenador() {
   const m = pintarMensaje("🔎 **Conociendo tu ordenador…**", "agente");
-  const pasos = listaPasos(m, ["Mirando qué programas tienes instalados", "Buscando tus carpetas de trabajo", "Comprobando si puedo entrar en internet (Chrome)", "Pensando en qué te puedo ayudar"]);
+  const pasos = listaPasos(m, ["Mirando qué programas usas de verdad (abiertos y de los últimos días)", "Mirando qué webs de trabajo usas más (Gmail, tu CRM, tu banco…)", "Buscando tus carpetas de trabajo", "Pensando en qué te puedo ayudar"]);
   pasos[0].classList.add("en-curso");
   let r;
   try {
@@ -1347,44 +1347,130 @@ function chips(div, titulo, lista) {
 }
 
 function trabajosPosibles(r) {
-  const de = (...tipos) => r.programas.filter((p) => tipos.includes(p.tipo)).map((p) => p.nombre);
+  // Primero lo que USAS (abierto o usado estos días, y las webs que más visitas); lo solo instalado, al final
+  const usados = r.programas.filter((p) => p.ahora || p.ultimo);
+  const base = usados.length ? usados : r.programas;
+  const todo = [...(r.webs || []).map((w) => ({ nombre: w.nombre, tipo: w.tipo, web: true })), ...base];
+  const de = (...tipos) => todo.filter((p) => tipos.includes(p.tipo));
   const conta = de("contabilidad", "facturacion");
   const erp = de("erp");
   const crm = de("crm");
   const hoja = de("hoja");
   const correo = de("correo");
   const texto = de("texto");
-  const firma = de("firma");
+  const portal = de("portal", "firma");
+  const banca = de("banca");
+  const tienda = de("tienda");
   const facturas = r.carpetas.reduce((s, c) => s + c.facturas, 0);
-  const pdfs = r.carpetas.reduce((s, c) => s + c.pdf, 0);
   const t = [];
-  if (conta.length) t.push({ i: "🧾", t: `Pasar las facturas a ${conta[0]}`, d: `Cada factura que llegue, por correo o a una carpeta, la meto en ${conta[0]} como lo haces tú.`, nota: `Contabilizo una factura de compra en ${conta[0]}` });
-  if (correo.length) t.push({ i: "📬", t: "Sacar las facturas del correo", d: `Reviso ${correo[0]} cada media hora y guardo las facturas y documentos en su carpeta. Sin contestar ni borrar nada.`, plantilla: "correo" });
-  if (hoja.length || facturas) t.push({ i: "📊", t: "Llevar el Excel de gastos al día", d: facturas ? `He visto ${facturas} documentos que parecen facturas o albaranes. Los paso a un Excel y lo mantengo actualizado.` : `Paso tus facturas en PDF a un Excel con totales y lo mantengo actualizado.`, prueba: true });
-  if (erp.length) t.push({ i: "🗂️", t: `Registrar pedidos en ${erp[0]}`, d: `Los pedidos que lleguen los doy de alta en ${erp[0]}: cliente, artículos y cantidades.`, nota: `Doy de alta un pedido en ${erp[0]}` });
-  if (crm.length) t.push({ i: "🤝", t: `Tener ${crm[0]} al día`, d: `Paso a ${crm[0]} los correos, llamadas y presupuestos de cada cliente.`, nota: `Actualizo un cliente en ${crm[0]} con su último correo` });
-  if (texto.length) t.push({ i: "📝", t: "Preparar presupuestos y cartas", d: `Con tus plantillas de ${texto[0]}: los dejo hechos para que solo los revises.`, nota: `Preparo un presupuesto con mi plantilla de ${texto[0]}` });
-  if (firma.length) t.push({ i: "🏛️", t: "Dejar trámites listos para firmar", d: "Facturas electrónicas y formularios preparados. La firma con tu certificado la pones siempre tú.", nota: "Preparo una factura electrónica para firmarla" });
-  if (r.chrome.instalado) t.push({ i: "🌐", t: "Descargar facturas de las webs de proveedores", d: "Entro en el área de clientes de tus proveedores y bajo las facturas y albaranes del mes.", nota: "Descargo las facturas del mes de la web de un proveedor", web: true });
+  const web = (p) => p?.web ? " (en Chrome)" : "";
+  if (correo.length && conta.length) t.push({ i: "🧾", t: `Facturas de ${correo[0].nombre} a ${conta[0].nombre}`, d: `Cada factura que te llegue a ${correo[0].nombre} la meto en ${conta[0].nombre}${web(conta[0])} como lo haces tú.`, nota: `Paso una factura de ${correo[0].nombre} a ${conta[0].nombre}`, web: correo[0].web || conta[0].web });
+  else if (conta.length) t.push({ i: "🧾", t: `Pasar las facturas a ${conta[0].nombre}`, d: `Cada factura que llegue la registro en ${conta[0].nombre}${web(conta[0])} como lo haces tú.`, nota: `Registro una factura de compra en ${conta[0].nombre}`, web: conta[0].web });
+  if (correo.length) t.push({ i: "📬", t: `Ordenar ${correo[0].nombre}`, d: `Reviso ${correo[0].nombre} cada media hora, guardo facturas y documentos en su carpeta y te aviso de lo importante. Sin contestar ni borrar nada.`, nota: `Reviso ${correo[0].nombre} y guardo las facturas en su carpeta`, web: correo[0].web });
+  if (crm.length) t.push({ i: "🤝", t: `Tener ${crm[0].nombre} al día`, d: `Paso a ${crm[0].nombre} los correos, llamadas y presupuestos de cada cliente.`, nota: `Actualizo un cliente en ${crm[0].nombre} con su último correo`, web: crm[0].web });
+  if (erp.length) t.push({ i: "🗂️", t: `Registrar pedidos en ${erp[0].nombre}`, d: `Los pedidos que lleguen los doy de alta en ${erp[0].nombre}: cliente, artículos y cantidades.`, nota: `Doy de alta un pedido en ${erp[0].nombre}`, web: erp[0].web });
+  if (banca.length) t.push({ i: "🏦", t: "Cuadrar el banco", d: "Entro en tu banca online, descargo los movimientos y te digo qué cobros y pagos no cuadran. Nunca hago pagos sin tu permiso.", nota: "Descargo los movimientos del banco y los comparo con las facturas", web: true });
+  if (portal.length) t.push({ i: "🏛️", t: `Trámites en ${portal[0].nombre}`, d: "Lo dejo todo preparado en el portal. La firma con tu certificado la pones siempre tú.", nota: `Preparo un trámite en ${portal[0].nombre}`, web: portal[0].web });
+  if (tienda.length) t.push({ i: "🛒", t: `Pedidos de ${tienda[0].nombre}`, d: `Paso los pedidos nuevos de ${tienda[0].nombre} a tu Excel o a tu programa y preparo los envíos.`, nota: `Paso los pedidos nuevos de ${tienda[0].nombre}`, web: tienda[0].web });
+  const redes = de("redes");
+  if (redes.length) t.push({ i: "📣", t: `Llevar tus redes (${redes.slice(0, 3).map((x) => x.nombre).join(", ")})`, d: "Preparo las publicaciones de la semana, te aviso de comentarios y mensajes que piden respuesta y te hago el resumen de cómo van. Publicar o responder, siempre con tu OK.", nota: `Preparo una publicación para ${redes[0].nombre}`, web: true });
+  if (hoja.length || facturas) t.push({ i: "📊", t: `Llevar ${hoja[0]?.nombre === "Excel" || !hoja.length ? "el Excel" : hoja[0].nombre} de gastos al día`, d: facturas ? `He visto ${facturas} documentos que parecen facturas o albaranes. Los paso a una hoja y la mantengo actualizada.` : "Paso tus facturas en PDF a una hoja con totales y la mantengo actualizada.", prueba: true });
+  if (texto.length) t.push({ i: "📝", t: "Preparar presupuestos y cartas", d: `Con tus plantillas de ${texto[0].nombre}: los dejo hechos para que solo los revises.`, nota: `Preparo un presupuesto con mi plantilla de ${texto[0].nombre}`, web: texto[0].web });
   t.push({ i: "☀️", t: "Un resumen cada mañana", d: "A las 9:00 te dejo lo pendiente del día: correos importantes, facturas nuevas y dudas.", plantilla: "mañana" });
-  return { lista: t.slice(0, 6), pdfs, facturas };
+  return { lista: t.slice(0, 6), facturas };
+}
+
+function cuandoUso(p) {
+  if (p.ahora) return "abierto ahora";
+  if (!p.ultimo) return "";
+  const d = Math.floor((Date.now() - p.ultimo) / 86400000);
+  return d <= 0 ? "hoy" : d === 1 ? "ayer" : `hace ${d} días`;
 }
 
 function pintarReconocimiento(r) {
   const sistema = r.plataforma === "darwin" ? "Mac" : r.plataforma === "win32" ? "PC" : "ordenador";
-  const m = pintarMensaje(`**Ya conozco tu ${sistema}.** Esto es lo que he visto:`, "agente");
-  for (const [, titulo, tipos] of GRUPOS) chips(m, titulo, r.programas.filter((p) => tipos.includes(p.tipo)).map((p) => p.nombre));
-  if (!r.programas.length) m.appendChild(textoNodo("p", `He visto ${r.totalProgramas} programas, pero ninguno que conozca de oficina. No pasa nada: me enseñas el tuyo y aprendo a usarlo.`));
+  const m = pintarMensaje(`**Ya conozco tu ${sistema}.** Esto es con lo que trabajas:`, "agente");
+  const usados = r.programas.filter((p) => p.ahora || p.ultimo);
+  const sinUso = r.programas.filter((p) => !p.ahora && !p.ultimo);
+  if (usados.length) chips(m, "🖥️ Programas que usas", usados.map((p) => `${p.nombre} · ${cuandoUso(p)}`));
+  if ((r.webs || []).length) chips(m, "🌐 Webs de trabajo que más usas (últimos 30 días)", r.webs.slice(0, 14).map((w) => w.nombre));
+  if (sinUso.length) chips(m, "Instalados, pero no los usas estos días", sinUso.map((p) => p.nombre));
+  const navs = r.navegadores || [];
+  if (navs.length) {
+    const leidos = navs.filter((n) => n.leido).map((n) => n.nombre);
+    const sinPermiso = navs.filter((n) => !n.leido && n.motivo === "permiso").map((n) => n.nombre);
+    const p = textoNodo("p", `🧭 Historial revisado (solo webs de trabajo): ${leidos.join(", ") || "ninguno"}.` + (sinPermiso.length ? ` No he podido leer ${sinPermiso.join(", ")}: en Mac hace falta darme «Acceso total al disco» en Ajustes › Privacidad y seguridad.` : ""), "recon-carpetas");
+    m.appendChild(p);
+  }
+  if (!r.programas.length && !(r.webs || []).length) m.appendChild(textoNodo("p", `He visto ${r.totalProgramas} programas, pero ninguno de oficina que conozca. No pasa nada: me enseñas el tuyo y aprendo a usarlo.`));
   const conDocs = r.carpetas.filter((c) => c.total);
   if (conDocs.length) {
     const p = document.createElement("p");
     p.className = "recon-carpetas";
-    p.textContent = "📁 " + conDocs.map((c) => `${c.nombre}: ${c.pdf} PDF, ${c.excel} Excel, ${c.word} Word${c.facturas ? ` (${c.facturas} parecen facturas o albaranes)` : ""}`).join(" · ");
+    p.textContent = "📁 " + conDocs.map((c) => `${c.nombre}: ${c.pdf} PDF, ${c.excel} hojas de cálculo, ${c.word} documentos${c.facturas ? ` (${c.facturas} parecen facturas o albaranes)` : ""}`).join(" · ");
     m.appendChild(p);
   }
   alFinal();
   pintarInternet(r);
   pintarTrabajos(r);
+}
+
+// 🔍 CONOCER TU TRABAJO A FONDO: con tu permiso entra en los programas y webs que usas, SOLO MIRANDO,
+// y se hace una idea de tu empresa (proveedores, clientes, tipo de documentos, lo pendiente).
+// Te enseña lo que ha entendido y solo lo guarda si tú dices que sí.
+function conocerAFondo(r) {
+  const usados = r.programas.filter((p) => (p.ahora || p.ultimo) && !["navegador", "nube"].includes(p.tipo)).map((p) => ({ nombre: p.nombre, web: false, tipo: p.tipo }));
+  const webs = (r.webs || []).map((w) => ({ nombre: w.nombre, web: true, tipo: w.tipo }));
+  const opciones = [...webs, ...usados].slice(0, 14);
+  if (!opciones.length) { pintarMensaje("No he encontrado programas o webs de trabajo que uses estos días. Ábrelos y vuelve a pulsar **Conoce mi ordenador**.", "agente"); return; }
+  const m = pintarMensaje("🔍 **¿Dónde entro a echar un vistazo?** Entro **solo a mirar**: no hago clic en nada que cambie algo, no envío, no borro y no pago. Lo que entienda te lo enseño y solo lo guardo si me dices que sí.", "agente");
+  const lista = document.createElement("div");
+  lista.className = "recon-elige";
+  for (const o of opciones) {
+    const l = document.createElement("label");
+    const c = document.createElement("input"); c.type = "checkbox"; c.checked = o.tipo !== "banca"; c.value = JSON.stringify(o);
+    l.append(c, document.createTextNode(` ${o.web ? "🌐" : "🖥️"} ${o.nombre}${o.tipo === "banca" ? " (desmarcado: tú decides)" : ""}`));
+    lista.appendChild(l);
+  }
+  m.appendChild(lista);
+  botonesEn(m, [["Entra y mira (solo mirar)", "principal", () => {
+    const elegidos = [...lista.querySelectorAll("input:checked")].map((c) => JSON.parse(c.value));
+    lista.querySelectorAll("input").forEach((c) => (c.disabled = true));
+    if (elegidos.length) explorar(elegidos);
+  }]]);
+}
+
+async function explorar(elegidos) {
+  if (elegidos.some((e) => e.web) && !chromeConectado) pintarMensaje("Para las webs necesito estar en tu Chrome (extensión). Las que no pueda abrir me las salto.", "agente");
+  const lista = elegidos.map((e) => `- ${e.nombre} (${e.web ? "web: ábrela en Chrome con web_navegar / web_leer_pagina" : "programa del ordenador: ábrelo con abrir_programa y míralo con leer_ventana"})`).join("\n");
+  await hacerTarea(
+    `Eres un empleado nuevo en su primer día. El usuario te da permiso para MIRAR (solo mirar) estos programas y webs para entender su trabajo:\n${lista}\n\n` +
+    `REGLAS ESTRICTAS: solo lectura. Puedes abrir el programa o la web, cambiar de pestaña o sección y desplazarte para leer. NO pulses botones que creen, envíen, borren, paguen, guarden o modifiquen nada; no escribas en formularios; no abras correos uno a uno salvo para leer el asunto y el remitente; en el banco no entres en operaciones; en las redes sociales no abras mensajes privados ni publiques ni respondas nada. Si algo pide contraseña o permiso, sáltalo y sigue.\n\n` +
+    `Al terminar, escribe un resumen claro titulado «Lo que he entendido de tu trabajo» con: para qué usa cada programa o web; con quién trabaja (proveedores, clientes, organismos que se repiten, solo nombres de empresa); qué tipo de documentos y tareas se repiten; qué parece pendiente; y las 5 tareas concretas que le podrías quitar, de más a menos tiempo ahorrado. Nada de datos personales sensibles, contraseñas, importes de cuentas ni números de tarjeta o cuenta.`,
+    [], { mostrar: `🔍 Conoce mi trabajo: entra en ${elegidos.map((e) => e.nombre).join(", ")} (solo mirar)` }
+  );
+  if (ultimoResultado.estado !== "hecho" || !ultimoResultado.texto) return;
+  const resumen = String(ultimoResultado.texto).slice(0, 9000);
+  const m = pintarMensaje("**¿Me guardo esto como el contexto de tu empresa?** Así lo tendré en cuenta en cada tarea, como un empleado que ya conoce la casa. Puedes editarlo o borrarlo cuando quieras en «Lo que me has enseñado».", "agente");
+  botonesEn(m, [
+    ["Sí, guárdalo", "principal", async () => {
+      try {
+        const ya = tareas.find((t) => t.nombre.startsWith("📌 Contexto"));
+        await apiTareas("guardar", { id: ya?.id, nombre: "📌 Contexto de mi empresa", instrucciones: resumen });
+        await cargarTareas();
+        pintarMensaje("📌 Guardado. A partir de ahora trabajo sabiendo cómo es tu empresa.", "agente");
+      } catch (e) { pintarMensaje(`No he podido guardarlo: ${e.message}`, "agente error"); }
+    }],
+    ["No, gracias", "sec", () => pintarMensaje("Vale, no guardo nada.", "agente")],
+  ]);
+}
+
+// Con tu permiso: mira la pantalla (sin tocar nada) y te dice en qué estás trabajando
+async function mirarPantalla() {
+  await hacerTarea(
+    "Haz UNA captura con ver_pantalla (o leer_ventana de la ventana activa) y dime, en 4-6 frases: qué programas o webs tengo abiertos, en qué parece que estoy trabajando y qué 2-3 tareas de las que ves me podrías quitar tú. NO hagas clic, no escribas, no abras ni cambies nada: solo mira.",
+    [], { mostrar: "👀 Echa un vistazo a lo que tengo abierto (sin tocar nada)" }
+  );
 }
 
 // Internet: la extensión es la "llave" para que el operador entre en tu Chrome
@@ -1447,7 +1533,12 @@ function pintarTrabajos(r) {
   }
   m.appendChild(grid);
   const fin = pintarMensaje("**¿Y qué es lo que más tiempo te quita cada día?** Cuéntamelo aquí abajo (o pulsa el micro y dímelo) y te digo cómo lo hago.", "agente");
-  botonesEn(fin, [["⚡ Prefiero ver primero la prueba de 2 minutos", "sec", () => pruebaRapida()]]);
+  botonesEn(fin, [
+    ["🔍 Entra en mis programas y webs para conocer mi trabajo", "principal", () => conocerAFondo(r)],
+    ["👁️ Obsérvame trabajar unos días", "sec", async () => { await api.observarActivar(true); pintarObs(); pintarMensaje("👁️ **Modo aprendiz encendido.** Trabaja como siempre: cada minuto anoto solo qué programa y qué ventana usas (nada de teclas ni capturas; banca y contraseñas, nunca). En unas horas, en *Operador › Modo aprendiz › ¿Qué me puedes quitar?*, te digo en qué se te va el tiempo. Lo apagas cuando quieras.", "agente"); }],
+    ["👀 Mira lo que tengo abierto ahora", "sec", () => mirarPantalla()],
+    ["⚡ Ver la prueba de 2 minutos", "sec", () => pruebaRapida()],
+  ]);
   $("entrada").placeholder = "Ej.: cada mañana bajo las facturas del correo y las paso a ContaSol…";
   $("entrada").focus();
 }
@@ -1574,3 +1665,35 @@ async function cerrarWa(id, movil, encargoId, r) {
   else await apiBuzon("avisar", { a: movil, encargoId, texto: `✅ Hecho.\n\n${limpio(r.texto).slice(0, 1500)}` }).catch(() => {});
 }
 setTimeout(() => { if (!$("chat").hidden) pintarWa(); }, 3000);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 👁️ MODO APRENDIZ: te observa trabajar (solo programa y ventana, cada minuto) y después
+// te dice en qué se te va el tiempo y qué te puede quitar. Tú lo enciendes y lo apagas.
+// ═══════════════════════════════════════════════════════════════════════════
+const durH = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
+async function pintarObs() {
+  const r = await api.observarEstado().catch(() => null);
+  if (!r) return;
+  $("obsActivo").checked = r.activo;
+  $("obsTxt").textContent = r.activo ? "Encendido: aprendiendo de cómo trabajas" : "Apagado";
+  $("obsChip").hidden = !r.activo;
+  $("obsResumen").textContent = r.minutos
+    ? `He observado ${durH(r.minutos)} en ${r.dias} ${r.dias === 1 ? "día" : "días"}. Donde más tiempo: ${r.programas.slice(0, 4).map((p) => `${p.nombre} (${durH(p.min)})`).join(", ")}.`
+    : r.activo ? "Trabaja como siempre. En unas horas ya tendré algo que contarte." : "";
+  $("obsAnalizar").hidden = r.minutos < 30;
+  $("obsBorrar").hidden = !r.minutos;
+}
+$("obsActivo").onchange = async () => { await api.observarActivar($("obsActivo").checked); pintarObs(); };
+$("obsBorrar").onclick = async () => { if (confirm("¿Borrar todo lo observado?")) { await api.observarBorrar(); pintarObs(); } };
+$("obsAnalizar").onclick = async () => {
+  const r = await api.observarEstado();
+  $("panelOperador").hidden = true;
+  const lista = r.ventanas.map((v) => `- ${v.programa}${v.titulo ? ` · «${v.titulo}»` : ""}: ${durH(v.min)}`).join("\n");
+  await hacerTarea(
+    `Durante ${r.dias} ${r.dias === 1 ? "día" : "días"} he observado (con su permiso) en qué programas y ventanas trabaja el usuario. Total: ${durH(r.minutos)}.\n\n${lista}\n\n` +
+    `NO hagas ninguna acción en el ordenador. Solo analiza y responde con: 1) en qué se le va el tiempo, en 3-4 frases; 2) las 5 tareas repetitivas que más tiempo le ahorrarías tú, de más a menos, con el tiempo aproximado que ahorra cada una a la semana; 3) para cada una, qué tendría que enseñarte con «Enséñame». Sé concreto con lo que ves en los títulos de las ventanas.`,
+    [], { mostrar: "👁️ ¿Qué me puedes quitar de lo que me has visto hacer?" }
+  );
+};
+setInterval(() => { if (!$("chat").hidden) pintarObs(); }, 5 * 60 * 1000);
+setTimeout(() => { if (!$("chat").hidden) pintarObs(); }, 3500);

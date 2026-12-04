@@ -14,6 +14,8 @@ const CFG = require("./config");
 const { Operador } = require("./operador");
 const demo = require("./demo");
 const { reconocer } = require("./reconocer");
+const { Observador } = require("./observador");
+let observador = null;
 const { IDS_EXTENSION } = require("./executor/puente-navegador");
 
 let win = null;
@@ -254,6 +256,7 @@ function mantenerDespierto() {
 }
 function iniciarOperador() {
   operador = new Operador(app.getPath("userData"));
+  observador = new Observador(app.getPath("userData"));
   operador.on("tarea", (t) => {
     colaOperador.push(t);
     operador.anotar({ id: t.id, regla: t.regla, motivo: t.motivo, estado: "en cola" });
@@ -348,6 +351,11 @@ ipcMain.handle("sesion:borrar", () => {
   try { fs.unlinkSync(ficheroSesion()); } catch {}
   return true;
 });
+
+// 👁️ Modo aprendiz: te observa trabajar (programa y título de la ventana, cada minuto) solo si lo enciendes
+ipcMain.handle("observar:estado", () => observador?.resumen() || null);
+ipcMain.handle("observar:activar", (_e, v) => { if (v) observador?.encender(); else observador?.apagar(); return observador?.resumen(); });
+ipcMain.handle("observar:borrar", () => { observador?.borrar(); return observador?.resumen(); });
 
 // 🔎 Primer día: el operador conoce el ordenador (solo nombres de programas y archivos)
 ipcMain.handle("reconocer", async () => {

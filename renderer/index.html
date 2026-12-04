@@ -18,6 +18,7 @@
       <span class="pill">Operador</span>
     </div>
     <div class="acciones">
+      <span id="obsChip" class="chip-chrome on" title="El modo aprendiz está encendido: anota qué programa usas cada minuto. Apágalo en el panel del operador." hidden><span class="txt">👁️ Aprendiendo de ti</span></span>
       <span id="estadoChrome" class="chip-chrome" title="Abre Chrome con la extensión DropRAG Agente y tu cuenta iniciada para que el agente trabaje también en webs.">
         <i></i><span class="txt">Chrome sin conectar</span>
       </span>
@@ -55,6 +56,17 @@
         <span class="pista"><span class="bola"></span></span>
         <span><b id="opActivoTxt">Apagado</b><small>Encendido, vigila tus carpetas y tu agenda y trabaja solo. Deja la app abierta (puedes minimizarla).</small></span>
       </label>
+
+      <div class="op-sec" id="opObs">
+        <h3>👁️ Modo aprendiz</h3>
+        <label class="op-activo">
+          <input type="checkbox" id="obsActivo">
+          <span class="pista"><span class="bola"></span></span>
+          <span><b id="obsTxt">Apagado</b><small>Te observa trabajar unos días para descubrir qué te puede quitar. Cada minuto anota solo qué programa y qué ventana tienes delante: ni teclas, ni capturas, ni contenido. Banca y contraseñas, nunca. Se queda en este ordenador.</small></span>
+        </label>
+        <p id="obsResumen" class="wa-estado"></p>
+        <div class="botones"><button id="obsAnalizar" type="button" class="principal" hidden>¿Qué me puedes quitar?</button><button id="obsBorrar" type="button" class="enlace peligro-texto" hidden>Borrar lo observado</button></div>
+      </div>
 
       <div class="op-sec" id="opWa">
         <h3>📱 WhatsApp</h3>
