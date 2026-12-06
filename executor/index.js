@@ -162,6 +162,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   if (r.nivel === "confirmar" && !opciones.confirmado) return { pasos: [], confirmar: r.motivo };
 
   const pasos = [DESCRIPCION[nombre](a)];
+  const marcaTexto = nombre === "clic_posicion" && a.marca ? ultima.marcas.get(Number(a.marca))?.texto || null : null;
   try {
     const res = await ejecutor.enviar(nombre, a);
     if (nombre === "leer_ventana") {
@@ -178,7 +179,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     let imagen = res.imagen, marcas = "";
     if (!imagen && VISION.has(nombre)) ({ imagen, marcas } = await captura());
     const nota = nombre === "ver_pantalla" ? "" : imagen ? (/^\nSolo ha cambiado/.test(marcas) ? marcas : "\n(Captura de la ventana adjunta a continuación.)" + marcas) : marcas;
-    return { pasos, salida: String(res.salida || "Hecho.") + nota, imagen };
+    return { pasos, salida: String(res.salida || "Hecho.") + nota, imagen, marcaTexto, ventana: ultima.ventana };
   } catch (e) {
     const msg = String(e?.message || e);
     if (/^BLOQUEADO/.test(msg)) return { pasos: [`⛔ ${msg}`], salida: msg };
@@ -221,6 +222,7 @@ async function rellenarPantalla(a = {}, opciones = {}) {
   }
   if (motivos.length && !opciones.confirmado) return { pasos: [], confirmar: motivos.join("; ") };
   const pasos = [`Rellenando la pantalla: ${ordenes.length} pasos seguidos`];
+  const textosMarcas = lista.map((p) => (p?.marca ? ultima.marcas.get(Number(p.marca))?.texto || null : null));
   let hechos = 0;
   for (const [n, args] of ordenes) {
     try {
@@ -235,7 +237,7 @@ async function rellenarPantalla(a = {}, opciones = {}) {
     }
   }
   const { imagen, marcas } = await captura();
-  return { pasos, salida: `Hechos los ${hechos} pasos seguidos. Comprueba en la captura adjunta que todo está bien rellenado antes de guardar.${marcas}`, imagen };
+  return { pasos, salida: `Hechos los ${hechos} pasos seguidos. Comprueba en la captura adjunta que todo está bien rellenado antes de guardar.${marcas}`, imagen, textosMarcas };
 }
 
 function cerrar() { ejecutor?.cerrar(); puente?.cerrar(); }

@@ -170,7 +170,110 @@ let desatendido = null;
 let ultimoResultado = { estado: "hecho" };
 class Duda extends Error { constructor(p) { super(p); this.pregunta = String(p || "¿Cómo sigo?"); } }
 
+// ⚡ REPETIR LO APRENDIDO: como una persona que ya sabe el camino. Se graba lo que funcionó en cada tarea
+// y, la próxima vez, se repite de corrido sin preguntarle a la IA en cada clic (solo al principio y al final).
+let grabacion = [];
+let enRepeticion = false;
+const REPETIBLES = new Set(["abrir_programa", "activar_ventana", "clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "teclear", "rellenar_pantalla", "desplazar", "esperar"]);
+function grabar(nombre, a, r) {
+  if (!REPETIBLES.has(nombre) || enRepeticion) return;
+  const sal = String(r?.salida || "");
+  if (r?.confirmar || /^(Error|⛔|BLOQUEADO)|No existe|no está visible|NO ha permitido/.test(sal)) return;
+  const p = { h: nombre, a: { ...(a || {}) } };
+  delete p.a.__macro;
+  const nom = String((r?.pasos || [])[0] || "").match(/«([^»]+)»/)?.[1];
+  if (["clic", "doble_clic", "escribir"].includes(nombre) && nom) p.n = nom;
+  if (nombre === "clic_posicion" && r?.marcaTexto) p.n = r.marcaTexto;
+  if (nombre === "activar_ventana") p.n = sal.match(/«([^»]+)»/)?.[1] || "";
+  if (nombre === "rellenar_pantalla" && Array.isArray(r?.textosMarcas)) p.t = r.textosMarcas;
+  grabacion.push(p);
+  if (grabacion.length > 120) grabacion.shift();
+}
+const datosDe = (t) => {
+  const r = {};
+  for (const l of String(t || "").split(/\n|;/)) { const m = l.match(/^\s*([^:=]{1,40})[:=]\s*(.+?)\s*$/); if (m) r[m[1].trim().toLowerCase()] = m[2]; }
+  return r;
+};
+function sustituir(v, datos, faltan) {
+  if (typeof v === "string") return v.replace(/\{\{([^}]+)\}\}/g, (_, k) => { const x = datos[k.trim().toLowerCase()]; if (x == null) { faltan.add(k); return ""; } return x; });
+  if (Array.isArray(v)) return v.map((x) => sustituir(x, datos, faltan));
+  if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = sustituir(v[k], datos, faltan); return o; }
+  return v;
+}
+async function marcasPorTexto() {
+  const r = await api.accion("ver_pantalla", {}, {});
+  const m = new Map();
+  for (const x of String(r.salida || "").matchAll(/^M(\d+) \S+ «([^»]*)»/gm)) if (!m.has(x[2])) m.set(x[2], Number(x[1]));
+  return m;
+}
+async function repetirAprendido(a) {
+  const macro = Array.isArray(a.__macro) ? a.__macro : null;
+  if (!macro?.length) return "No tengo guardados los pasos exactos de esa tarea. Hazla tú paso a paso; al terminar, apúntala en terminar_tarea y la próxima vez será repetible.";
+  const faltan = new Set();
+  const pasos = sustituir(macro, datosDe(a.datos), faltan);
+  if (faltan.size) return `Faltan datos para repetirla: ${[...faltan].join(", ")}. Llama otra vez a repetir_aprendido con esos campos en 'datos' («campo: valor»).`;
+  pintarPaso(`⚡ Repitiendo «${a.nombre}» de corrido (${pasos.length} pasos)`);
+  enRepeticion = true;
+  const t0 = Date.now();
+  try {
+    for (let i = 0; i < pasos.length; i++) {
+      const p = pasos[i];
+      const h = p.h;
+      let args = JSON.parse(JSON.stringify(p.a || {}));
+      const parar = async (motivo) => {
+        try { ultimaImagen = (await api.accion("ver_pantalla", { silencioso: true }, {})).imagen || null; } catch {}
+        return `⚡ Repetición parada en el paso ${i + 1} de ${pasos.length} (${h}${p.n ? ` «${p.n}»` : ""}): ${motivo}. Hechos ${i} pasos. Mira la captura y sigue tú a mano desde ahí; al terminar, apunta otra vez la tarea en terminar_tarea para mejorarla.`;
+      };
+      if (parado) return `Parado por el usuario en el paso ${i + 1}.`;
+      if (h === "esperar") { await new Promise((ok) => setTimeout(ok, Math.min(Number(args.segundos) || 1, 5) * 1000)); continue; }
+      // Lo que cambia de un día a otro (id de ventana, número de elemento) se vuelve a localizar por su nombre
+      if (h === "activar_ventana") {
+        const L = String((await api.accion("listar_ventanas", {}, {})).salida || "");
+        const lin = L.split("\n").map((l) => l.match(/^id=(\d+) · (.*?) · \[/)).filter(Boolean);
+        const hit = lin.find((m) => m[2] === p.n) || lin.find((m) => p.n && (m[2].includes(p.n) || p.n.includes(m[2])));
+        if (!hit) return await parar(`no encuentro la ventana «${p.n}»`);
+        args = { id: Number(hit[1]) };
+      }
+      if ((h === "clic" || h === "doble_clic" || h === "escribir") && p.n) {
+        const L = String((await api.accion("leer_ventana", { buscar: p.n }, {})).salida || "");
+        const refs = [...L.matchAll(/\[(\d+)\][^«\n]*«([^»]*)»/g)];
+        const hit = refs.find((x) => x[2] === p.n) || refs[0];
+        if (!hit) return await parar(`no encuentro «${p.n}» en la ventana`);
+        args.ref = Number(hit[1]);
+      }
+      if (h === "clic_posicion" && args.marca) {
+        const m = p.n ? (await marcasPorTexto()).get(p.n) : null;
+        if (m) args.marca = m;
+        else if (args.x != null && args.y != null) delete args.marca;
+        else return await parar(`no encuentro «${p.n || "el elemento"}» en la pantalla`);
+      }
+      if (h === "rellenar_pantalla" && Array.isArray(args.pasos) && args.pasos.some((x) => x?.marca)) {
+        const mm = await marcasPorTexto();
+        for (let j = 0; j < args.pasos.length; j++) {
+          const x = args.pasos[j];
+          if (!x?.marca) continue;
+          const txt = p.t?.[j];
+          const nuevo = txt ? mm.get(txt) : null;
+          if (nuevo) x.marca = nuevo;
+          else if (x.x != null && x.y != null) delete x.marca;
+          else return await parar(`no encuentro «${txt || x.elemento || "un campo"}» en la pantalla`);
+        }
+      }
+      const r = await api.accion(h, args, { confirmado: false });
+      (r.pasos || []).forEach(pasoVisible);
+      if (r.confirmar) return await parar(`este paso necesita permiso (${r.confirmar}): hazlo tú con confirmar_con_usuario`);
+      const sal = String(r.salida || "");
+      if (/^(Error|⛔|BLOQUEADO)|No existe|no está visible/.test(sal)) return await parar(sal.slice(0, 200));
+    }
+    try { ultimaImagen = (await api.accion("ver_pantalla", {}, {})).imagen || null; } catch {}
+    return `⚡ Hecho de corrido: ${pasos.length} pasos en ${Math.round((Date.now() - t0) / 1000)} s. Comprueba en la captura adjunta que el resultado es el correcto con los datos de este encargo; si está bien, terminar_tarea.`;
+  } finally {
+    enRepeticion = false;
+  }
+}
+
 async function ejecutarHerramienta(nombre, a) {
+  if (nombre === "repetir_aprendido") return repetirAprendido(a);
   if (desatendido && (nombre === "confirmar_con_usuario" || nombre === "preguntar_usuario")) throw new Duda(a.pregunta);
   if (nombre === "confirmar_con_usuario") {
     if (siATodo) return "sí (el usuario ya dio permiso para toda la tarea)";
@@ -206,9 +309,11 @@ async function ejecutarHerramienta(nombre, a) {
     r = await api.accion(nombre, a, { confirmado: true });
     (r.pasos || []).forEach(pasoVisible);
     ultimaImagen = r.imagen || null;
+    grabar(nombre, a, r);
   } else if (nombre !== "leer_ventana" && nombre !== "listar_ventanas") {
     aprobacionPrevia = false;
   }
+  if (!r.confirmar) grabar(nombre, a, r);
   return r.salida;
 }
 
@@ -303,6 +408,7 @@ document.addEventListener("drop", (e) => { if (!$("chat").hidden) anadirImagenes
 async function hacerTarea(tarea, imagenes = [], opc = {}) {
   desatendido = opc.desatendido ? opc : null;
   const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
+  grabacion = [];
   ultimoResultado = { estado: "hecho" };
   let dudaPendiente = null;
   parado = false;
@@ -334,7 +440,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
       const r = await fetch(CFG.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
-        body: JSON.stringify({ input: historial, tarea, tareaId, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
+        body: JSON.stringify({ input: historial, tarea, tareaId, grabacion, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; err.pausa = r.status === 402 || r.status === 429 || r.status >= 500; throw err; }
@@ -370,6 +476,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         if (parado) break;
         let args = {};
         try { args = JSON.parse(ll.arguments || "{}"); } catch {}
+        if (ll.macro) args.__macro = ll.macro;
         let salida;
         acciones++;
         try { salida = await ejecutarHerramienta(ll.name, args); }
