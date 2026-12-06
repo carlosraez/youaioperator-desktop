@@ -1,7 +1,7 @@
 {
   "name": "droprag-desktop",
   "productName": "YouAI Operator",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "YouAI Operator: operadores de IA que hacen el trabajo en los programas del ordenador",
   "author": "Generationstar S.L.",
   "private": true,
@@ -11,7 +11,8 @@
     "check": "node --check main.js && node --check operador.js && node --check demo.js && node --check reconocer.js && node --check observador.js && node --check prueba-windows.js && node --check preload.js && node --check executor/index.js && node --check executor/windows.js && node --check executor/mac.js && node --check executor/puente-navegador.js && node --check executor/archivos.js && node --check executor/leer.js && node --check renderer/app.js",
     "dist:win": "electron-builder --win nsis zip --x64",
     "dist:mac": "electron-builder --mac dmg zip --arm64 --x64",
-    "release": "electron-builder --publish always"
+    "release": "electron-builder --publish always",
+    "ax:mac": "mkdir -p bin/mac && swiftc -O -target arm64-apple-macos11 -o bin/mac/youai-ax-arm64 mac-ax/main.swift && swiftc -O -target x86_64-apple-macos11 -o bin/mac/youai-ax-x64 mac-ax/main.swift && lipo -create bin/mac/youai-ax-arm64 bin/mac/youai-ax-x64 -output bin/mac/youai-ax && rm bin/mac/youai-ax-arm64 bin/mac/youai-ax-x64 && codesign -s - -f bin/mac/youai-ax"
   },
   "devDependencies": {
     "electron": "^45.6.0",
@@ -53,7 +54,16 @@
         "NSAppleEventsUsageDescription": "YouAI Operator controla los programas que le pidas para hacer tus tareas.",
         "NSMicrophoneUsageDescription": "YouAI Operator usa el micrófono solo mientras mantienes pulsado el botón de dictar."
       },
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "bin/mac",
+          "to": "ax",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ]
     },
     "dmg": {
       "title": "YouAI Operator"

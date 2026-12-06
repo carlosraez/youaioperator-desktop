@@ -182,7 +182,78 @@ function Texto-Documento($e) {
   return $null
 }
 
+# 👁️ Lectura RÁPIDA: toda la ventana en UNA sola petición a Windows (CacheRequest), en vez de
+# preguntar elemento por elemento. Es lo que hace que «vea» de un vistazo, como una persona.
+function Elementos-Rapido([IntPtr]$h) {
+  $raiz = $AE::FromHandle($h)
+  $cr = New-Object System.Windows.Automation.CacheRequest
+  foreach ($p in @($AE::NameProperty, $AE::ControlTypeProperty, $AE::IsEnabledProperty, $AE::IsOffscreenProperty,
+      $AE::BoundingRectangleProperty, $AE::HasKeyboardFocusProperty, $AE::IsPasswordProperty,
+      [System.Windows.Automation.ValuePattern]::ValueProperty)) { $cr.Add($p) }
+  $cr.TreeFilter = [System.Windows.Automation.Automation]::ControlViewCondition
+  $act = $cr.Activate()
+  try { return $raiz.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Automation]::ControlViewCondition) }
+  finally { $act.Dispose() }
+}
+function Valor-Cache($e) {
+  try { $v = $e.GetCachedPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty); if ($v -is [string]) { return $v } } catch {}
+  return ""
+}
+
 function Leer-Ventana([string]$buscar) {
+  $b = ([string]$buscar).Trim().ToLowerInvariant()
+  $h = Objetivo
+  $todos = $null
+  try { $todos = Elementos-Rapido $h } catch {}
+  if ($null -eq $todos) { return Leer-Ventana-Lento $buscar }
+  $raiz = $AE::FromHandle($h)
+  $script:refs = @{}
+  $refsInfo = New-Object System.Collections.Generic.List[object]
+  $lineas = New-Object System.Collections.Generic.List[string]
+  $n = 0
+  $maxN = if ($b) { 40 } else { 350 }
+  foreach ($e in $todos) {
+    if ($n -ge $maxN) { break }
+    try {
+      $c = $e.Cached
+      if ($c.IsOffscreen) { continue }
+      $tipo = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+      $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
+      if ($nombre.Length -gt 120) { $nombre = $nombre.Substring(0, 120) + "…" }
+      $valor = Valor-Cache $e
+      $vale = (-not $b) -or ("$nombre $valor".ToLowerInvariant().Contains($b))
+      if (-not $vale) { continue }
+      if ($TIPOS.ContainsKey($tipo) -and $c.IsEnabled) {
+        $n++
+        $script:refs[$n] = $e
+        $linea = "[$n] $($TIPOS[$tipo]) «$nombre»"
+        if ($c.IsPassword) { $linea += " (contraseña)" }
+        elseif ($tipo -eq 'Document') {
+          $t = Texto-Documento $e
+          if ($t) { $linea += "`n    Contenido: " + ($t -replace '\r?\n', "`n    ") }
+        } elseif ($valor -and $valor -ne $nombre) {
+          if ($valor.Length -gt 300) { $valor = $valor.Substring(0, 300) + "…" }
+          $linea += " = `"$valor`""
+        }
+        if ($c.HasKeyboardFocus) { $linea += "  ← tiene el foco" }
+        $lineas.Add($linea)
+        $refsInfo.Add(@{ ref = $n; tipo = $tipo; nombre = $nombre; password = [bool]$c.IsPassword })
+      } elseif ($tipo -eq 'Text' -and $nombre) {
+        $lineas.Add("Texto: $nombre")
+      }
+    } catch {}
+  }
+  $titulo = Nombre-Ventana $h
+  $proc = try { (Get-Process -Id $raiz.Current.ProcessId).ProcessName } catch { "?" }
+  $cab = "Ventana: «$titulo» [$proc] id=$([int64]$h)`nElementos (usa el número [ref] para clic/escribir):"
+  $cuerpo = ($lineas -join "`n")
+  if ($cuerpo.Length -gt 14000) { $cuerpo = $cuerpo.Substring(0, 14000) + "`n[…ventana muy larga: recortada]" }
+  if ($n -ge $maxN) { $cuerpo += "`n[…hay más elementos; usa leer_ventana con 'buscar' o el buscador del programa]" }
+  if ($b -and $n -eq 0) { $cuerpo = "(No hay nada que contenga «$buscar» en esta ventana.)" }
+  return @{ salida = "$cab`n$cuerpo"; refs = $refsInfo.ToArray(); ventana = $titulo }
+}
+
+function Leer-Ventana-Lento([string]$buscar) {
   $b = ([string]$buscar).Trim().ToLowerInvariant()
   $h = Objetivo
   $raiz = $AE::FromHandle($h)
@@ -544,33 +615,25 @@ function Poner-Marcas([IntPtr]$h, $rc, $bmp, $zona) {
   }
   $lista = New-Object System.Collections.Generic.List[object]
   $W = $rc.Right - $rc.Left; $H = $rc.Bottom - $rc.Top
-  # 1) Lo que Windows sabe del programa (botones, campos, pestañas, desplegables…)
+  # 1) Lo que Windows sabe del programa (botones, campos, pestañas, desplegables…), en una sola petición
   try {
-    $pila = New-Object System.Collections.Stack
-    $pila.Push(@($AE::FromHandle($h), 0)); $vistos = 0
-    while ($pila.Count -gt 0 -and $vistos -lt 2500 -and $lista.Count -lt 200) {
-      $it = $pila.Pop(); $e = $it[0]; $prof = $it[1]; $vistos++
+    $todos = Elementos-Rapido $h
+    foreach ($e in $todos) {
+      if ($lista.Count -ge 200) { break }
       try {
-        $c = $e.Current
+        $c = $e.Cached
         $tipo = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-        if ($prof -gt 0 -and $TIPOS.ContainsKey($tipo) -and -not $c.IsOffscreen) {
-          $b = $c.BoundingRectangle
-          $x = $b.X - $rc.Left; $y = $b.Y - $rc.Top
-          $dentro = $true
-          if ($null -ne $zona) { $cx = $x + $b.Width / 2; $cy = $y + $b.Height / 2; $dentro = ($cx -ge $zona.X -and $cx -le $zona.Right -and $cy -ge $zona.Y -and $cy -le $zona.Bottom) }
-          if ($dentro -and -not $b.IsEmpty -and $b.Width -ge 4 -and $b.Height -ge 4 -and $x -ge 0 -and $y -ge 0 -and ($x + $b.Width) -le ($W + 2) -and ($y + $b.Height) -le ($H + 2) -and ($b.Width * $b.Height) -lt ($W * $H * 0.4)) {
-            $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
-            if ($nombre.Length -gt 60) { $nombre = $nombre.Substring(0, 60) + "…" }
-            $v = ""
-            if (-not $c.IsPassword -and $tipo -ne 'Document') { $v = [string](Valor-De $e); if ($v.Length -gt 40) { $v = $v.Substring(0, 40) + "…" } }
-            $lista.Add(@{ x = $x; y = $y; w = $b.Width; h = $b.Height; tipo = $TIPOS[$tipo]; texto = $nombre; valor = $v; ui = $true })
-          }
-        }
-        if ($prof -lt 30) {
-          $hijos = New-Object System.Collections.Generic.List[object]
-          $h2 = $TW.GetFirstChild($e)
-          while ($h2 -ne $null -and $hijos.Count -lt 400) { $hijos.Add($h2); $h2 = $TW.GetNextSibling($h2) }
-          for ($i = $hijos.Count - 1; $i -ge 0; $i--) { $pila.Push(@($hijos[$i], ($prof + 1))) }
+        if (-not $TIPOS.ContainsKey($tipo) -or $c.IsOffscreen) { continue }
+        $b = $c.BoundingRectangle
+        $x = $b.X - $rc.Left; $y = $b.Y - $rc.Top
+        $dentro = $true
+        if ($null -ne $zona) { $cx = $x + $b.Width / 2; $cy = $y + $b.Height / 2; $dentro = ($cx -ge $zona.X -and $cx -le $zona.Right -and $cy -ge $zona.Y -and $cy -le $zona.Bottom) }
+        if ($dentro -and -not $b.IsEmpty -and $b.Width -ge 4 -and $b.Height -ge 4 -and $x -ge 0 -and $y -ge 0 -and ($x + $b.Width) -le ($W + 2) -and ($y + $b.Height) -le ($H + 2) -and ($b.Width * $b.Height) -lt ($W * $H * 0.4)) {
+          $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
+          if ($nombre.Length -gt 60) { $nombre = $nombre.Substring(0, 60) + "…" }
+          $v = ""
+          if (-not $c.IsPassword -and $tipo -ne 'Document') { $v = Valor-Cache $e; if ($v.Length -gt 40) { $v = $v.Substring(0, 40) + "…" } }
+          $lista.Add(@{ x = $x; y = $y; w = $b.Width; h = $b.Height; tipo = $TIPOS[$tipo]; texto = $nombre; valor = $v; ui = $true })
         }
       } catch {}
     }

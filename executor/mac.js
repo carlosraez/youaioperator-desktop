@@ -4,6 +4,31 @@
 // Necesita el permiso de Accesibilidad (Ajustes del Sistema › Privacidad y seguridad › Accesibilidad).
 // ═══════════════════════════════════════════════════════════════════════════
 const { execFile } = require("child_process");
+const path = require("path");
+const fs = require("fs");
+const os = require("os");
+
+// 👁️ «Ojos» nativos (Swift, API de Accesibilidad): leen la ventana entera en menos de 1 s.
+// Instalado: viene compilado dentro de la app. En desarrollo: se compila solo con swiftc la primera vez.
+const AX_FUENTE = path.join(__dirname, "..", "mac-ax", "main.swift");
+let axListo = null;
+function prepararAx() {
+  if (axListo) return axListo;
+  axListo = new Promise((ok) => {
+    try {
+      const instalado = process.resourcesPath ? path.join(process.resourcesPath, "ax", "youai-ax") : "";
+      if (instalado && fs.existsSync(instalado)) return ok(instalado);
+      if (!fs.existsSync(AX_FUENTE)) return ok(null);
+      const dev = path.join(os.tmpdir(), `youai-ax-${Math.round(fs.statSync(AX_FUENTE).mtimeMs)}`);
+      if (fs.existsSync(dev)) return ok(dev);
+      execFile("swiftc", ["-O", "-o", dev, AX_FUENTE], { timeout: 300000 }, (err) => {
+        if (err) console.warn("👁️ Sin ojos nativos (se usa AppleScript):", String(err.message).slice(0, 200));
+        ok(err ? null : dev);
+      });
+    } catch { ok(null); }
+  });
+  return axListo;
+}
 
 // Script JXA: recibe un JSON con la orden y devuelve un JSON
 const SCRIPT = String.raw`
@@ -238,6 +263,7 @@ function traducirError(txt) {
 
 class EjecutorMac {
   constructor(propioPid) {
+    if (process.platform === "darwin") prepararAx();
     this.propio = Number(propioPid) || process.pid;
     this.objetivo = null; // pid del programa de trabajo (se usa su ventana del frente)
     this.rutas = new Map();
@@ -314,7 +340,21 @@ class EjecutorMac {
       }
       case "leer_ventana": {
         const pid = await this.asegurarObjetivo();
-        const r = await this.jxa({ accion: "leer", pid, buscar: String(a.buscar || "") }, 20000);
+        let r = null;
+        // Primero los ojos nativos (rápidos); si no están o fallan, AppleScript como antes
+        const ax = await Promise.race([prepararAx(), new Promise((ok) => setTimeout(() => ok(null), 30))]);
+        if (ax) {
+          r = await new Promise((ok, ko) => execFile(ax, ["leer", String(pid), String(a.buscar || "")], { timeout: 15000, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
+            if (err) {
+              const t = String(stderr || err.message);
+              if (/SIN_VENTANAS|-25211|assistive/i.test(t)) return ko(new Error(traducirError(t)));
+              return ok(null);
+            }
+            try { ok(JSON.parse(String(stdout).trim())); } catch { ok(null); }
+          }));
+          if (r && r.cortado) (r.items = r.items || []).push({ ruta: null, rol: "AXStaticText", nombre: "(ventana muy grande: lectura parcial por tiempo; mira la captura o usa el buscador del programa)" });
+        }
+        if (!r) r = await this.jxa({ accion: "leer", pid, buscar: String(a.buscar || "") }, 20000);
         const TIPOS = {
           AXButton: "Botón", AXTextField: "Campo", AXTextArea: "Campo de texto", AXSecureTextField: "Campo", AXSearchField: "Campo de búsqueda",
           AXComboBox: "Desplegable", AXPopUpButton: "Desplegable", AXCheckBox: "Casilla", AXRadioButton: "Opción", AXMenuButton: "Menú",

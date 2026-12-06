@@ -37,11 +37,12 @@ jobs:
         shell: pwsh
         run: |
           Start-Process notepad; Start-Sleep 3
-          Set-Content -Path orden.txt -Value '{"id":1,"accion":"listar_ventanas","args":{}}','{"id":2,"accion":"ver_pantalla","args":{}}','{"id":3,"accion":"ver_pantalla","args":{"silencioso":true}}'
+          Set-Content -Path orden.txt -Value '{"id":1,"accion":"listar_ventanas","args":{}}','{"id":2,"accion":"ver_pantalla","args":{}}','{"id":3,"accion":"ver_pantalla","args":{"silencioso":true}}','{"id":4,"accion":"leer_ventana","args":{}}'
           $salida = Get-Content orden.txt | powershell.exe -NoProfile -ExecutionPolicy Bypass -File executor/uia.ps1 0
           $salida | ForEach-Object { if ($_.Length -gt 3000) { $_.Substring(0, 3000) } else { $_ } }
           if (-not ($salida -match 'Marcas de esta captura')) { throw "La captura no trae marcas" }
           if (-not ($salida -match 'no ha cambiado')) { throw "No detecta que la pantalla sigue igual" }
+          if (-not ($salida -match 'Ventana: ')) { throw "La lectura rápida de la ventana no responde" }
 
   instaladores:
     needs: prueba-windows
@@ -61,6 +62,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      # 👁️ Ojos nativos del Mac (Swift): si no compila, la app sigue funcionando con AppleScript
+      - name: Ojos nativos del Mac
+        if: runner.os == 'macOS'
+        run: npm run ax:mac || (mkdir -p bin/mac && echo "⚠️ Sin ojos nativos en esta versión")
       - run: npx electron-builder ${{ matrix.destino }} --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
