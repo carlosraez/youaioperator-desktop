@@ -182,7 +182,8 @@ function Texto-Documento($e) {
   return $null
 }
 
-function Leer-Ventana {
+function Leer-Ventana([string]$buscar) {
+  $b = ([string]$buscar).Trim().ToLowerInvariant()
   $h = Objetivo
   $raiz = $AE::FromHandle($h)
   $script:refs = @{}
@@ -200,7 +201,8 @@ function Leer-Ventana {
         $tipo = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
         $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
         if ($nombre.Length -gt 120) { $nombre = $nombre.Substring(0, 120) + "…" }
-        if ($TIPOS.ContainsKey($tipo) -and $c.IsEnabled) {
+        $vale = (-not $b) -or ("$nombre $(Valor-De $e)".ToLowerInvariant().Contains($b))
+        if ($vale -and $TIPOS.ContainsKey($tipo) -and $c.IsEnabled) {
           $n++
           $script:refs[$n] = $e
           $linea = "[$n] $($TIPOS[$tipo]) «$nombre»"
@@ -215,7 +217,7 @@ function Leer-Ventana {
           if ($c.HasKeyboardFocus) { $linea += "  ← tiene el foco" }
           $lineas.Add($linea)
           $refsInfo.Add(@{ ref = $n; tipo = $tipo; nombre = $nombre; password = [bool]$c.IsPassword })
-        } elseif ($tipo -eq 'Text' -and $nombre) {
+        } elseif ($vale -and $tipo -eq 'Text' -and $nombre) {
           $lineas.Add("Texto: $nombre")
         }
       }
@@ -757,7 +759,7 @@ while ($true) {
       'listar_ventanas' { $res = @{ salida = (Listar-Ventanas) } }
       'activar_ventana' { $res = @{ salida = (Activar-Ventana $a.id) } }
       'abrir_programa'  { $res = @{ salida = (Abrir-Programa ([string]$a.nombre)) } }
-      'leer_ventana'    { $res = Leer-Ventana }
+      'leer_ventana'    { $res = Leer-Ventana ([string]$a.buscar) }
       'clic'            { $res = @{ salida = (Clic $a.ref $false) } }
       'doble_clic'      { $res = @{ salida = (Clic $a.ref $true) } }
       'escribir'        { $res = @{ salida = (Escribir $a.ref ([string]$a.texto) ([bool]$a.borrar)) } }

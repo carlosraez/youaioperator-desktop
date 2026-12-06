@@ -59,12 +59,23 @@ function run(argv) {
         "AXRadioButton", "AXMenuButton", "AXMenuItem", "AXLink", "AXCell", "AXRow", "AXTab", "AXSlider", "AXIncrementor", "AXSearchField"];
       const HOJAS = ["AXStaticText", "AXButton", "AXTextField", "AXSecureTextField", "AXTextArea", "AXPopUpButton", "AXCheckBox", "AXRadioButton"];
       const items = [];
-      let visitados = 0;
+      let visitados = 0, cortado = false, largas = 0;
+      // Cada pregunta a una ventana del Mac es lenta: tope de tiempo para no quedarse 60 s leyendo
+      // (Contactos, Finder o Mail tienen listas de cientos de filas)
+      const t0 = Date.now(), TOPE_MS = 5000, MAX_HIJOS = 40;
+      // «buscar»: como una persona que va directa a lo que necesita: solo lo que contiene ese texto
+      const quita = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const buscar = quita(a.buscar).trim();
+      const encaja = (t) => !buscar || quita(t).indexOf(buscar) >= 0;
       const recorrer = (el, ruta, prof) => {
-        if (prof > 14 || items.length > 320 || visitados > 2000) return;
+        if (prof > 14 || items.length > (buscar ? 30 : 320) || visitados > 2000) return;
+        if (Date.now() - t0 > TOPE_MS) { cortado = true; return; }
         const hijos = el.uiElements;
-        const roles = seguro(() => hijos.role(), []);
+        let roles = seguro(() => hijos.role(), []);
         if (!roles.length) return;
+        // Listas largas: solo las primeras filas (lo de arriba es lo que se ve)
+        const total = roles.length;
+        if (!buscar && total > MAX_HIJOS * 1.5) { roles = roles.slice(0, MAX_HIJOS); largas++; items.push({ ruta: null, rol: "AXStaticText", nombre: "(lista larga: " + total + " elementos; se muestran los " + MAX_HIJOS + " primeros — usa el buscador del programa para encontrar uno concreto)" }); }
         visitados += roles.length;
         const vacio = roles.map(() => null);
         const nombres = seguro(() => hijos.name(), vacio);
@@ -78,6 +89,7 @@ function run(argv) {
           const v = valores[i];
           const texto = typeof v === "string" || typeof v === "number" ? String(v) : "";
           const password = r === "AXSecureTextField" || subroles[i] === "AXSecureTextField";
+          if (buscar && !encaja(nombre + " " + texto)) { if (HOJAS.indexOf(r) < 0) recorrer(hijos[i], rr, prof + 1); continue; }
           if (INTER.indexOf(r) >= 0 && activos[i] !== false) {
             const max = r === "AXTextArea" ? 6000 : 300;
             items.push({ ruta: rr, rol: r, nombre, valor: password ? "" : texto.slice(0, max), password });
@@ -88,6 +100,7 @@ function run(argv) {
         }
       };
       recorrer(w, [], 0);
+      if (cortado) items.push({ ruta: null, rol: "AXStaticText", nombre: "(ventana muy grande: lectura parcial por tiempo; mira la captura o usa el buscador del programa)" });
       return out({ titulo: seguro(() => w.name(), ""), proceso: p.name(), items });
     }
     case "clic": {
@@ -301,7 +314,7 @@ class EjecutorMac {
       }
       case "leer_ventana": {
         const pid = await this.asegurarObjetivo();
-        const r = await this.jxa({ accion: "leer", pid }, 60000);
+        const r = await this.jxa({ accion: "leer", pid, buscar: String(a.buscar || "") }, 20000);
         const TIPOS = {
           AXButton: "Botón", AXTextField: "Campo", AXTextArea: "Campo de texto", AXSecureTextField: "Campo", AXSearchField: "Campo de búsqueda",
           AXComboBox: "Desplegable", AXPopUpButton: "Desplegable", AXCheckBox: "Casilla", AXRadioButton: "Opción", AXMenuButton: "Menú",
