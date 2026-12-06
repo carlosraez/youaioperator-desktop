@@ -33,7 +33,10 @@ async function captura() {
     guardarMarcas(r.marcas);
     const m = String(r.salida || "").match(/«([^»]+)»/);
     if (m) ultima = { ...ultima, ventana: m[1] };
-    return { imagen: r.imagen, marcas: r.marcas || "" };
+    // Si nada ha cambiado no se manda imagen: solo el aviso (más rápido y más barato)
+    if (!r.imagen) return { imagen: undefined, marcas: "\n" + String(r.salida || "") };
+    // Si solo cambió una parte, llega el recorte con su explicación
+    return { imagen: r.imagen, marcas: /^Solo ha cambiado/.test(String(r.salida || "")) ? "\n" + r.salida : r.marcas || "" };
   } catch { return { imagen: undefined, marcas: "" }; }
 }
 
@@ -174,7 +177,8 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     // (imprescindible con programas internos que no exponen sus botones)
     let imagen = res.imagen, marcas = "";
     if (!imagen && VISION.has(nombre)) ({ imagen, marcas } = await captura());
-    return { pasos, salida: String(res.salida || "Hecho.") + (imagen && nombre !== "ver_pantalla" ? "\n(Captura de la ventana adjunta a continuación.)" + marcas : ""), imagen };
+    const nota = nombre === "ver_pantalla" ? "" : imagen ? (/^\nSolo ha cambiado/.test(marcas) ? marcas : "\n(Captura de la ventana adjunta a continuación.)" + marcas) : marcas;
+    return { pasos, salida: String(res.salida || "Hecho.") + nota, imagen };
   } catch (e) {
     const msg = String(e?.message || e);
     if (/^BLOQUEADO/.test(msg)) return { pasos: [`⛔ ${msg}`], salida: msg };

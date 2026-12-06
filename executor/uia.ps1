@@ -323,7 +323,7 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
     [W32]::mouse_event($arriba, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 70
   }
-  Start-Sleep -Milliseconds 600
+  Start-Sleep -Milliseconds 120
   $que = if ($derecho) { "Clic derecho" } elseif ($doble) { "Doble clic" } else { "Clic" }
   return $(if ("$x" -like "M*") { "$que en $x «$y»." } else { "$que en ($x, $y) de la captura." }) + (Seguir-Foco) + " Mira el resultado con ver_pantalla."
 }
@@ -486,8 +486,60 @@ function Leer-Texto-Imagen($bmp) {
   } catch { $script:ocrNo = $true; return @() }
 }
 
-function Poner-Marcas([IntPtr]$h, $rc, $bmp) {
-  $script:Marcas = @{}
+# 👁️ Comparar dos fotos de la ventana: dónde ha cambiado algo (en C#, rápido)
+Add-Type -ReferencedAssemblies System.Drawing @"
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+public static class Dif {
+  public static Rectangle Cambios(Bitmap a, Bitmap b, int umbral) {
+    if (a.Width != b.Width || a.Height != b.Height) return new Rectangle(0, 0, b.Width, b.Height);
+    var r = new Rectangle(0, 0, a.Width, a.Height);
+    var da = a.LockBits(r, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    var db = b.LockBits(r, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    int n = da.Stride * a.Height; byte[] pa = new byte[n], pb = new byte[n];
+    Marshal.Copy(da.Scan0, pa, 0, n); Marshal.Copy(db.Scan0, pb, 0, n);
+    int paso = da.Stride;
+    a.UnlockBits(da); b.UnlockBits(db);
+    int minx = int.MaxValue, miny = int.MaxValue, maxx = -1, maxy = -1;
+    for (int y = 0; y < a.Height; y += 2) {
+      int f = y * paso;
+      for (int x = 0; x < a.Width; x += 2) {
+        int i = f + x * 4;
+        int d = Math.Abs(pa[i] - pb[i]) + Math.Abs(pa[i + 1] - pb[i + 1]) + Math.Abs(pa[i + 2] - pb[i + 2]);
+        if (d > umbral) { if (x < minx) minx = x; if (y < miny) miny = y; if (x > maxx) maxx = x; if (y > maxy) maxy = y; }
+      }
+    }
+    if (maxx < 0) return Rectangle.Empty;
+    return Rectangle.FromLTRB(minx, miny, Math.Min(a.Width, maxx + 2), Math.Min(a.Height, maxy + 2));
+  }
+}
+"@
+# El cursor que parpadea no cuenta como cambio
+function Sin-Cambios($d) { return ($d.IsEmpty -or ($d.Width -le 6 -and $d.Height -le 40)) }
+
+function Capturar([IntPtr]$h) {
+  $rc = New-Object W32+RECT
+  [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+  $w = $rc.Right - $rc.Left; $al = $rc.Bottom - $rc.Top
+  if ($w -lt 10 -or $al -lt 10) { throw "La ventana de trabajo no está visible." }
+  $bmp = New-Object System.Drawing.Bitmap $w, $al
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  # PrintWindow fotografía la ventana aunque esté detrás de otras: no se le quita la pantalla al usuario
+  $hdc = $g.GetHdc(); $ok = [W32]::PrintWindow($h, $hdc, 2); $g.ReleaseHdc($hdc)
+  if (-not $ok) { $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size) }
+  $g.Dispose()
+  return @{ bmp = $bmp; rc = $rc }
+}
+
+function Poner-Marcas([IntPtr]$h, $rc, $bmp, $zona) {
+  # Sin zona: se numera todo de nuevo. Con zona: se conservan las marcas de fuera
+  # (los números que la IA ya conoce siguen valiendo) y solo se renumera lo que ha cambiado.
+  if ($null -eq $zona) { $script:Marcas = @{} }
+  else {
+    foreach ($k in @($script:Marcas.Keys)) {
+      $m = $script:Marcas[$k]; $cx = $m.x + $m.w / 2; $cy = $m.y + $m.h / 2
+      if ($cx -ge $zona.X -and $cx -le $zona.Right -and $cy -ge $zona.Y -and $cy -le $zona.Bottom) { $script:Marcas.Remove($k) }
+    }
+  }
   $lista = New-Object System.Collections.Generic.List[object]
   $W = $rc.Right - $rc.Left; $H = $rc.Bottom - $rc.Top
   # 1) Lo que Windows sabe del programa (botones, campos, pestañas, desplegables…)
@@ -502,7 +554,9 @@ function Poner-Marcas([IntPtr]$h, $rc, $bmp) {
         if ($prof -gt 0 -and $TIPOS.ContainsKey($tipo) -and -not $c.IsOffscreen) {
           $b = $c.BoundingRectangle
           $x = $b.X - $rc.Left; $y = $b.Y - $rc.Top
-          if (-not $b.IsEmpty -and $b.Width -ge 4 -and $b.Height -ge 4 -and $x -ge 0 -and $y -ge 0 -and ($x + $b.Width) -le ($W + 2) -and ($y + $b.Height) -le ($H + 2) -and ($b.Width * $b.Height) -lt ($W * $H * 0.4)) {
+          $dentro = $true
+          if ($null -ne $zona) { $cx = $x + $b.Width / 2; $cy = $y + $b.Height / 2; $dentro = ($cx -ge $zona.X -and $cx -le $zona.Right -and $cy -ge $zona.Y -and $cy -le $zona.Bottom) }
+          if ($dentro -and -not $b.IsEmpty -and $b.Width -ge 4 -and $b.Height -ge 4 -and $x -ge 0 -and $y -ge 0 -and ($x + $b.Width) -le ($W + 2) -and ($y + $b.Height) -le ($H + 2) -and ($b.Width * $b.Height) -lt ($W * $H * 0.4)) {
             $nombre = ([string]$c.Name).Trim() -replace '\s+', ' '
             if ($nombre.Length -gt 60) { $nombre = $nombre.Substring(0, 60) + "…" }
             $v = ""
@@ -520,36 +574,44 @@ function Poner-Marcas([IntPtr]$h, $rc, $bmp) {
     }
   } catch {}
   # 2) Los textos que se VEN (etiquetas, botones dibujados, celdas), con el OCR de Windows
-  foreach ($t in (Leer-Texto-Imagen $bmp)) {
+  $ox = 0; $oy = 0; $img = $bmp
+  if ($null -ne $zona) { $img = $bmp.Clone([System.Drawing.Rectangle]$zona, $bmp.PixelFormat); $ox = $zona.X; $oy = $zona.Y }
+  $textos = Leer-Texto-Imagen $img
+  if ($img -ne $bmp) { $img.Dispose() }
+  foreach ($t in $textos) {
     if ($lista.Count -ge 260) { break }
+    $t.x += $ox; $t.y += $oy
     $cx = $t.x + $t.w / 2; $cy = $t.y + $t.h / 2
-    $dentro = $false
-    foreach ($m in $lista) { if ($m.ui -and $m.texto -and $cx -ge $m.x -and $cx -le ($m.x + $m.w) -and $cy -ge $m.y -and $cy -le ($m.y + $m.h)) { $dentro = $true; break } }
-    if (-not $dentro) { $lista.Add(@{ x = $t.x; y = $t.y; w = $t.w; h = $t.h; tipo = "texto"; texto = $t.texto; valor = ""; ui = $false }) }
+    $tapado = $false
+    foreach ($m in $lista) { if ($m.ui -and $m.texto -and $cx -ge $m.x -and $cx -le ($m.x + $m.w) -and $cy -ge $m.y -and $cy -le ($m.y + $m.h)) { $tapado = $true; break } }
+    if (-not $tapado) { $lista.Add(@{ x = $t.x; y = $t.y; w = $t.w; h = $t.h; tipo = "texto"; texto = $t.texto; valor = ""; ui = $false }) }
   }
   $n = 0
+  if ($script:Marcas.Count) { $n = ($script:Marcas.Keys | Measure-Object -Maximum).Maximum }
   $lineas = New-Object System.Collections.Generic.List[string]
+  $nuevas = New-Object System.Collections.Generic.List[object]
   foreach ($m in ($lista | Sort-Object { [int]($_.y / 12) }, { $_.x })) {
     $n++
     $m.n = $n
     $m.sx = [int]($rc.Left + $m.x + $m.w / 2); $m.sy = [int]($rc.Top + $m.y + $m.h / 2)
     $script:Marcas[$n] = $m
+    $nuevas.Add($m)
     $l = "M$n $($m.tipo) «$($m.texto)»"
     if ($m.valor -and $m.valor -ne $m.texto) { $l += " = `"$($m.valor)`"" }
     $lineas.Add($l)
   }
-  return $lineas
+  return @{ lineas = $lineas; nuevas = $nuevas }
 }
 
-function Dibujar-Marcas($bmp, [double]$k) {
-  if (-not $script:Marcas -or $script:Marcas.Count -eq 0) { return }
+function Dibujar-Marcas($bmp, [double]$k, $lista, [double]$ox, [double]$oy) {
+  if (-not $lista -or $lista.Count -eq 0) { return }
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $fuente = New-Object System.Drawing.Font "Arial", 7, ([System.Drawing.FontStyle]::Bold)
   $blanco = [System.Drawing.Brushes]::White
-  foreach ($m in $script:Marcas.Values) {
+  foreach ($m in $lista) {
     $col = if ($m.ui) { [System.Drawing.Color]::FromArgb(220, 30, 90, 230) } else { [System.Drawing.Color]::FromArgb(220, 230, 110, 0) }
     $lapiz = New-Object System.Drawing.Pen $col, 1
-    $x = [float]($m.x * $k); $y = [float]($m.y * $k)
+    $x = [float](($m.x - $ox) * $k); $y = [float](($m.y - $oy) * $k)
     $g.DrawRectangle($lapiz, $x, $y, [float]([Math]::Max(2, $m.w * $k)), [float]([Math]::Max(2, $m.h * $k)))
     $txt = "$($m.n)"
     $tam = $g.MeasureString($txt, $fuente)
@@ -562,23 +624,78 @@ function Dibujar-Marcas($bmp, [double]$k) {
   $fuente.Dispose(); $g.Dispose()
 }
 
-function Ver-Pantalla {
+function A-Jpeg($bmp) {
+  $ms = New-Object System.IO.MemoryStream
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+  $par = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $par.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 80L
+  $bmp.Save($ms, $codec, $par)
+  return "data:image/jpeg;base64," + [Convert]::ToBase64String($ms.ToArray())
+}
+
+function Texto-Marcas($lineas, [string]$cabecera) {
+  if (-not $lineas -or $lineas.Count -eq 0) { return "" }
+  $t = ($lineas -join "`n")
+  if ($t.Length -gt 9000) { $t = $t.Substring(0, 9000) + "`n[…más marcas]" }
+  return "`n$cabecera (número en la imagen; azul = elemento del programa, naranja = texto leído). Para pulsar, usa marca=N; un campo vacío suele estar justo a la derecha o debajo de su etiqueta:`n" + $t
+}
+
+# Ver como una persona: espera a que la pantalla se quede quieta, recuerda la anterior
+# y, tras una acción, solo enseña a la IA lo que ha CAMBIADO (o nada si sigue igual).
+function Ver-Pantalla([bool]$silencioso) {
   $h = Objetivo
   if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 300 }
-  $rc = New-Object W32+RECT
-  [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+  # 1) Esperar a que el programa termine de reaccionar (sin esperas fijas): dos fotos seguidas iguales
+  $cap = Capturar $h
+  for ($i = 0; $i -lt 12; $i++) {
+    Start-Sleep -Milliseconds 150
+    $otra = Capturar $h
+    $quieta = Sin-Cambios ([Dif]::Cambios($cap.bmp, $otra.bmp, 40))
+    $cap.bmp.Dispose(); $cap = $otra
+    if ($quieta) { break }
+  }
+  $bmp = $cap.bmp; $rc = $cap.rc
   $w = $rc.Right - $rc.Left; $al = $rc.Bottom - $rc.Top
-  if ($w -lt 10 -or $al -lt 10) { throw "La ventana de trabajo no está visible." }
-  $bmp = New-Object System.Drawing.Bitmap $w, $al
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  # PrintWindow fotografía la ventana aunque esté detrás de otras: no se le quita la pantalla al usuario
-  $hdc = $g.GetHdc()
-  $ok = [W32]::PrintWindow($h, $hdc, 2)
-  $g.ReleaseHdc($hdc)
-  if (-not $ok) { $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size) }
-  $g.Dispose()
-  $lineasMarcas = @()
-  try { $lineasMarcas = Poner-Marcas $h $rc $bmp } catch { $script:Marcas = @{} }
+  # 2) ¿Qué ha cambiado desde lo último que vio la IA?
+  $zona = $null; $nada = $false
+  $p = $script:Previa; $c = $script:Captura
+  if ($silencioso -and $p -and $c -and $p.h -eq $h -and $c.h -eq $h -and $c.x -eq $rc.Left -and $c.y -eq $rc.Top -and $p.bmp.Width -eq $w -and $p.bmp.Height -eq $al) {
+    $d = [Dif]::Cambios($p.bmp, $bmp, 40)
+    if (Sin-Cambios $d) { $nada = $true }
+    elseif (($d.Width * $d.Height) -lt ($w * $al * 0.35)) {
+      $m = 30
+      $x0 = [Math]::Max(0, $d.X - $m); $y0 = [Math]::Max(0, $d.Y - $m)
+      $zona = [System.Drawing.Rectangle]::FromLTRB($x0, $y0, [Math]::Min($w, $d.Right + $m), [Math]::Min($al, $d.Bottom + $m))
+    }
+  }
+  if ($p) { $p.bmp.Dispose() }
+  $script:Previa = @{ h = $h; bmp = $bmp.Clone() }
+  $nombreV = Nombre-Ventana $h
+  if ($nada) {
+    $bmp.Dispose()
+    return @{ salida = "La ventana «$nombreV» no ha cambiado: sigue igual que en la última captura que viste."; marcas = "" }
+  }
+  if ($null -ne $zona) {
+    # 3a) Solo la zona que ha cambiado: mucho más rápido y barato de mirar
+    $res = @{ lineas = @(); nuevas = @() }
+    try { $res = Poner-Marcas $h $rc $bmp $zona } catch {}
+    $recorte = $bmp.Clone([System.Drawing.Rectangle]$zona, $bmp.PixelFormat)
+    $bmp.Dispose()
+    $k2 = [Math]::Min(1.0, 1600.0 / [Math]::Max($recorte.Width, $recorte.Height))
+    if ($k2 -lt 1.0) {
+      $peq = New-Object System.Drawing.Bitmap ([int]($recorte.Width * $k2)), ([int]($recorte.Height * $k2))
+      $g2 = [System.Drawing.Graphics]::FromImage($peq); $g2.DrawImage($recorte, 0, 0, $peq.Width, $peq.Height); $g2.Dispose(); $recorte.Dispose(); $recorte = $peq
+    }
+    Dibujar-Marcas $recorte $k2 $res.nuevas $zona.X $zona.Y
+    $img = A-Jpeg $recorte; $recorte.Dispose()
+    $k = $c.k
+    $txt = "Solo ha cambiado una parte de «$nombreV»: te adjunto ESE RECORTE (lo demás sigue igual que en la captura anterior; en la captura completa el recorte va de ($([int]($zona.X * $k)), $([int]($zona.Y * $k))) a ($([int]($zona.Right * $k)), $([int]($zona.Bottom * $k)))). Las marcas de fuera conservan su número."
+    $mt = Texto-Marcas $res.lineas "Marcas nuevas en el recorte"
+    return @{ salida = $txt + $mt; marcas = $mt; imagen = $img }
+  }
+  # 3b) Pantalla nueva o primera vez: captura completa con todo numerado
+  $res = @{ lineas = @(); nuevas = @() }
+  try { $res = Poner-Marcas $h $rc $bmp $null } catch { $script:Marcas = @{} }
   $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($w, $al))
   if ($k -lt 1.0) {
     $peq = New-Object System.Drawing.Bitmap ([int]($w * $k)), ([int]($al * $k))
@@ -587,7 +704,7 @@ function Ver-Pantalla {
     $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
     $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
   }
-  # Cuadrícula tenue cada 100 px con números: ayuda a la IA a dar coordenadas exactas para clic_posicion
+  # Cuadrícula tenue cada 100 px con números: para lo que no tenga marca
   $gr = [System.Drawing.Graphics]::FromImage($bmp)
   $lapiz = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(60, 255, 0, 160)), 1
   $fuente = New-Object System.Drawing.Font "Arial", 9
@@ -595,22 +712,11 @@ function Ver-Pantalla {
   for ($gx = 100; $gx -lt $bmp.Width; $gx += 100) { $gr.DrawLine($lapiz, $gx, 0, $gx, $bmp.Height); $gr.DrawString("$gx", $fuente, $pincel, $gx + 2, 2) }
   for ($gy = 100; $gy -lt $bmp.Height; $gy += 100) { $gr.DrawLine($lapiz, 0, $gy, $bmp.Width, $gy); $gr.DrawString("$gy", $fuente, $pincel, 2, $gy + 2) }
   $gr.Dispose(); $lapiz.Dispose(); $fuente.Dispose(); $pincel.Dispose()
-  Dibujar-Marcas $bmp $k
+  Dibujar-Marcas $bmp $k $res.nuevas 0 0
   $script:Captura = @{ h = $h; x = $rc.Left; y = $rc.Top; k = $k; w = $bmp.Width; al = $bmp.Height }
-  $ms = New-Object System.IO.MemoryStream
-  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
-  $par = New-Object System.Drawing.Imaging.EncoderParameters 1
-  $par.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 80L
-  $bmp.Save($ms, $codec, $par)
-  $bmp.Dispose()
-  $b64 = [Convert]::ToBase64String($ms.ToArray())
-  $marcasTxt = ""
-  if ($lineasMarcas.Count) {
-    $marcasTxt = ($lineasMarcas -join "`n")
-    if ($marcasTxt.Length -gt 9000) { $marcasTxt = $marcasTxt.Substring(0, 9000) + "`n[…más marcas]" }
-    $marcasTxt = "`nMarcas de esta captura (número en la imagen; azul = elemento del programa, naranja = texto leído). Para pulsar, usa marca=N; un campo vacío suele estar justo a la derecha o debajo de su etiqueta:`n" + $marcasTxt
-  }
-  return @{ salida = "Captura de «$(Nombre-Ventana $h)» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $marcasTxt; marcas = $marcasTxt; imagen = "data:image/jpeg;base64,$b64" }
+  $img = A-Jpeg $bmp; $bmp.Dispose()
+  $mt = Texto-Marcas $res.lineas "Marcas de esta captura"
+  return @{ salida = "Captura de «$nombreV» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $mt; marcas = $mt; imagen = $img }
 }
 
 # Modo "Enséñame": qué ventana y qué campo tiene el usuario delante (sin tocar nada)
@@ -658,7 +764,7 @@ while ($true) {
       'pulsar_tecla'    { $res = @{ salida = (Pulsar-Tecla ([string]$a.tecla)) } }
       'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
-      'ver_pantalla'    { $res = Ver-Pantalla }
+      'ver_pantalla'    { $res = Ver-Pantalla ([bool]$a.silencioso) }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
       'muestra'         { $res = Muestra ([bool]$a.imagen) }

@@ -37,10 +37,11 @@ jobs:
         shell: pwsh
         run: |
           Start-Process notepad; Start-Sleep 3
-          Set-Content -Path orden.txt -Value '{"id":1,"accion":"listar_ventanas","args":{}}','{"id":2,"accion":"ver_pantalla","args":{}}'
+          Set-Content -Path orden.txt -Value '{"id":1,"accion":"listar_ventanas","args":{}}','{"id":2,"accion":"ver_pantalla","args":{}}','{"id":3,"accion":"ver_pantalla","args":{"silencioso":true}}'
           $salida = Get-Content orden.txt | powershell.exe -NoProfile -ExecutionPolicy Bypass -File executor/uia.ps1 0
           $salida | ForEach-Object { if ($_.Length -gt 3000) { $_.Substring(0, 3000) } else { $_ } }
           if (-not ($salida -match 'Marcas de esta captura')) { throw "La captura no trae marcas" }
+          if (-not ($salida -match 'no ha cambiado')) { throw "No detecta que la pantalla sigue igual" }
 
   instaladores:
     needs: prueba-windows
