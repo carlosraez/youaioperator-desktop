@@ -409,6 +409,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
   desatendido = opc.desatendido ? opc : null;
   const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
   grabacion = [];
+  api.trabajando?.(true).catch?.(() => {});
   ultimoResultado = { estado: "hecho" };
   let dudaPendiente = null;
   parado = false;
@@ -514,6 +515,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
       botonesEn(m, [["Ver planes", "principal", () => api.abrirExterno("https://youaioperator.com/#precios")]]);
     } else pintarMensaje(`Error: ${e.message}`, "agente error");
   } finally {
+    api.trabajando?.(false).catch?.(() => {});
     quitarIndicador();
     cerrarGrupoPasos();
     api.finTarea().catch(() => {});

@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld("droprag", {
   sesionBorrar: () => ipcRenderer.invoke("sesion:borrar"),
   accion: (nombre, args, opciones) => ipcRenderer.invoke("accion", nombre, args, opciones),
   encima: (valor) => ipcRenderer.invoke("encima", valor),
+  trabajando: (si) => ipcRenderer.invoke("trabajando", si),
+  controlTotal: (v) => ipcRenderer.invoke("control-total", v),
   permisos: (preguntar = true) => ipcRenderer.invoke("permisos", preguntar),
   abrirAccesibilidad: () => ipcRenderer.invoke("abrir:accesibilidad"),
   loginNavegador: () => ipcRenderer.invoke("login:navegador"),
