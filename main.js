@@ -413,13 +413,14 @@ const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 // 🟣 Control total mientras trabaja (como Claude): borde de color en toda la pantalla y no espera a que
 // sueltes el ratón. El usuario recupera el control con «Parar».
 let borde = null;
+let bandeja = null;
 function mostrarBorde(si) {
   if (si) {
     if (borde && !borde.isDestroyed()) return;
     const b = screen.getPrimaryDisplay().bounds;
     borde = new BrowserWindow({
       x: b.x, y: b.y, width: b.width, height: b.height, transparent: true, frame: false, focusable: false,
-      skipTaskbar: true, hasShadow: false, resizable: false, movable: false, show: false, alwaysOnTop: true,
+      skipTaskbar: true, hasShadow: false, resizable: false, movable: false, show: false, alwaysOnTop: true, enableLargerThanScreen: true,
       webPreferences: { sandbox: true },
     });
     borde.setIgnoreMouseEvents(true);
@@ -427,12 +428,30 @@ function mostrarBorde(si) {
     try { borde.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch {}
     try { borde.setContentProtection(true); } catch {} // no sale en las capturas que mira la IA
     const html = `<html><body style="margin:0;background:transparent;overflow:hidden">
-<div style="position:fixed;inset:0;border:5px solid #8b5cf6;border-radius:12px;box-shadow:inset 0 0 28px rgba(139,92,246,.55);animation:p 2.2s ease-in-out infinite"></div>
+<div style="position:fixed;inset:0;box-shadow:inset 0 0 60px 18px rgba(124,58,237,.55),inset 0 0 140px 40px rgba(59,130,246,.30);animation:p 2.4s ease-in-out infinite"></div>
 <div style="position:fixed;top:10px;left:50%;transform:translateX(-50%);background:#7c3aed;color:#fff;font:600 13px -apple-system,Segoe UI,sans-serif;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.3)">✦ YouAI está trabajando · pulsa «Parar» para recuperar el control</div>
 <style>@keyframes p{50%{opacity:.5}}</style></body></html>`;
     borde.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
-    borde.once("ready-to-show", () => { if (borde && !borde.isDestroyed()) borde.showInactive(); });
-  } else if (borde && !borde.isDestroyed()) { borde.close(); borde = null; }
+    borde.once("ready-to-show", () => { if (borde && !borde.isDestroyed()) { borde.setBounds(b); borde.showInactive(); } });
+    // Icono en la barra (Mac) / bandeja (Windows) mientras trabaja, con «Parar»
+    try {
+      const { Tray, Menu, nativeImage } = require("electron");
+      if (!bandeja) {
+        const img = nativeImage.createFromPath(require("path").join(__dirname, "renderer", "icono.png")).resize({ width: 18, height: 18 });
+        bandeja = new Tray(img);
+        bandeja.setToolTip("YouAI está trabajando");
+        bandeja.setContextMenu(Menu.buildFromTemplate([
+          { label: "✦ YouAI está trabajando…", enabled: false },
+          { label: "Parar", click: () => win?.webContents.send("operador:parar") },
+          { label: "Mostrar YouAI", click: () => { win?.show(); win?.focus(); } },
+        ]));
+      }
+    } catch {}
+  } else {
+    if (borde && !borde.isDestroyed()) borde.close();
+    borde = null;
+    if (bandeja) { try { bandeja.destroy(); } catch {} bandeja = null; }
+  }
 }
 let controlTotal = CFG.controlTotal !== false;
 ipcMain.handle("trabajando", (_e, si) => { mostrarBorde(!!si && controlTotal); return controlTotal; });

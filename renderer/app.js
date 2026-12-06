@@ -264,6 +264,7 @@ async function repetirAprendido(a) {
       if (r.confirmar) return await parar(`este paso necesita permiso (${r.confirmar}): hazlo tú con confirmar_con_usuario`);
       const sal = String(r.salida || "");
       if (/^(Error|⛔|BLOQUEADO)|No existe|no está visible/.test(sal)) return await parar(sal.slice(0, 200));
+      enRepeticion = false; grabar(h, args, { ...r, pasos: r.pasos }); if (p.n) grabacion[grabacion.length - 1].n = p.n; if (p.t) grabacion[grabacion.length - 1].t = p.t; enRepeticion = true;
     }
     try { ultimaImagen = (await api.accion("ver_pantalla", {}, {})).imagen || null; } catch {}
     return `⚡ Hecho de corrido: ${pasos.length} pasos en ${Math.round((Date.now() - t0) / 1000)} s. Comprueba en la captura adjunta que el resultado es el correcto con los datos de este encargo; si está bien, terminar_tarea.`;
@@ -1033,6 +1034,7 @@ $("log").addEventListener("click", (e) => {
   $("entrada").focus();
 });
 $("parar").onclick = () => { parado = true; };
+api.alParar?.(() => { parado = true; });
 $("enviar").onclick = () => {
   const t = $("entrada").value.trim();
   if (!t && !adjuntos.length) return;
