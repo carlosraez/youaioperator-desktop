@@ -44,18 +44,19 @@ jobs:
           if (-not ($salida -match 'no ha cambiado')) { throw "No detecta que la pantalla sigue igual" }
           if (-not ($salida -match 'Ventana: ')) { throw "La lectura rápida de la ventana no responde" }
 
+  # Se compilan Windows y Mac en paralelo SIN publicar; al final, UNA sola publicación con todos los archivos
   instaladores:
     needs: prueba-windows
     strategy:
       fail-fast: false
-      # De uno en uno: si Windows y Mac publican a la vez, GitHub crea dos «releases» duplicadas
-      max-parallel: 1
       matrix:
         include:
           - os: windows-latest
             destino: --win nsis --x64
+            nombre: windows
           - os: macos-latest
             destino: --mac dmg --arm64 --x64
+            nombre: mac
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +67,32 @@ jobs:
       - name: Ojos nativos del Mac
         if: runner.os == 'macOS'
         run: npm run ax:mac || (mkdir -p bin/mac && echo "⚠️ Sin ojos nativos en esta versión")
-      - run: npx electron-builder ${{ matrix.destino }} --publish always
+      - run: npx electron-builder ${{ matrix.destino }} --publish never
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instaladores-${{ matrix.nombre }}
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.blockmap
+            dist/*.yml
+
+  publicar:
+    needs: instaladores
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: archivos
+          merge-multiple: true
+      - run: ls -la archivos
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body: YouAI Operator ${{ github.ref_name }}
+          make_latest: true
+          files: archivos/*

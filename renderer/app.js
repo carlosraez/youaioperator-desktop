@@ -1080,6 +1080,9 @@ $("log").addEventListener("click", (e) => {
   $("entrada").focus();
 });
 $("parar").onclick = () => { parado = true; };
+// Latido del borde «trabajando» mientras hay una tarea en marcha; al cerrar la ventana se quita
+setInterval(() => { if (tareaEnMarcha()) api.latido?.().catch?.(() => {}); }, 20000);
+window.addEventListener("beforeunload", () => { try { api.trabajando?.(false); } catch {} });
 // 🔓 Modo «sin preguntar» (se recuerda)
 function pintarSinPreguntar() {
   const b = $("sinPreguntar"); if (!b) return;

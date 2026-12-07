@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("droprag", {
   accion: (nombre, args, opciones) => ipcRenderer.invoke("accion", nombre, args, opciones),
   encima: (valor) => ipcRenderer.invoke("encima", valor),
   trabajando: (si) => ipcRenderer.invoke("trabajando", si),
+  latido: () => ipcRenderer.invoke("trabajando:latido"),
   reiniciarAdmin: () => ipcRenderer.invoke("reiniciar-admin"),
   alParar: (fn) => ipcRenderer.on("operador:parar", () => fn()),
   controlTotal: (v) => ipcRenderer.invoke("control-total", v),

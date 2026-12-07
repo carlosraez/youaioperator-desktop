@@ -471,7 +471,12 @@ function mostrarBorde(si) {
   }
 }
 let controlTotal = CFG.controlTotal !== false;
-ipcMain.handle("trabajando", (_e, si) => { mostrarBorde(!!si && controlTotal); return controlTotal; });
+// El borde nunca se queda colgado: si la app deja de confirmar que sigue trabajando (cuelgue, cierre), se quita solo
+let latidoBorde = 0;
+ipcMain.handle("trabajando", (_e, si) => { latidoBorde = Date.now(); mostrarBorde(!!si && controlTotal); return controlTotal; });
+ipcMain.handle("trabajando:latido", () => { latidoBorde = Date.now(); return true; });
+setInterval(() => { if (borde && Date.now() - latidoBorde > 90000) mostrarBorde(false); }, 15000);
+app.on("before-quit", () => { try { mostrarBorde(false); } catch {} });
 ipcMain.handle("control-total", (_e, v) => { if (typeof v === "boolean") controlTotal = v; return controlTotal; });
 
 async function esperarOrdenadorLibre() {
