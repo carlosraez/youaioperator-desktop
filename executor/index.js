@@ -93,7 +93,7 @@ function riesgo(nombre, a) {
   const info = a?.ref != null ? ultima.refs.get(Number(a.ref)) : null;
   const esPago = (t) => (enGestion ? PAGO_REAL.test(t) : TEXTO_PAGO.test(t));
   const esCampoSecreto = (t) => (enGestion ? CAMPO_SECRETO.test(t) : CAMPO_TARJETA.test(t));
-  const tocaVentana = ["clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "teclear"].includes(nombre);
+  const tocaVentana = ["clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "clic_relativo", "teclear"].includes(nombre);
   if (tocaVentana && VENTANA_BANCA.test(ventana)) return { nivel: "bloqueado", motivo: `la ventana «${corto(ventana)}» es de banca o pagos` };
 
   if (nombre === "abrir_programa") {
@@ -110,6 +110,11 @@ function riesgo(nombre, a) {
     if (TEXTO_ENVIO.test(info.nombre)) return { nivel: "confirmar", motivo: `pulsar «${corto(info.nombre)}» en «${corto(ventana)}» (envía o registra algo)` };
   }
   // Clic por posición: no hay nombre de Windows, así que se revisa lo que la IA dice que es el elemento
+  if (nombre === "clic_relativo") {
+    const el = String(a?.elemento || "");
+    if (el && esPago(el)) return { nivel: "bloqueado", motivo: `«${corto(el)}» es de pago o compra` };
+    if (el && TEXTO_DESTRUCTIVO.test(el)) return { nivel: "confirmar", motivo: `pulsar «${corto(el)}» en «${corto(ventana)}» (borra, firma o publica)` };
+  }
   if (nombre === "clic_posicion") {
     const mk = a?.marca ? ultima.marcas.get(Number(a.marca)) : null;
     if (a?.marca && mk && esPago(mk.texto)) return { nivel: "bloqueado", motivo: `«${corto(mk.texto)}» es de pago o compra` };
@@ -141,6 +146,7 @@ const DESCRIPCION = {
   pulsar_tecla: (a) => `Pulsando ${a.tecla}`,
   desplazar: (a) => `Desplazando hacia ${a.direccion}`,
   ver_pantalla: () => "Mirando la pantalla",
+  clic_relativo: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || "un botón de la ventana", 50)}»`,
   clic_posicion: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || ultima.marcas.get(Number(a.marca))?.texto || (a.marca ? `M${a.marca}` : `(${a.x}, ${a.y})`), 50)}»`,
   teclear: (a) => `Escribiendo en «${corto(a.campo || "el campo activo", 40)}»`,
 };

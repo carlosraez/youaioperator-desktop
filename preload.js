@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("droprag", {
   alActualizacionMac: (fn) => ipcRenderer.on("actualizacion:mac", (_e, v) => fn(v)),
   instalarActualizacion: () => ipcRenderer.invoke("actualizacion:instalar"),
   reiniciarAdmin: () => ipcRenderer.invoke("reiniciar-admin"),
+  recetaInicio: () => ipcRenderer.invoke("receta:inicio"),
+  recetaFin: () => ipcRenderer.invoke("receta:fin"),
   alParar: (fn) => ipcRenderer.on("operador:parar", () => fn()),
   controlTotal: (v) => ipcRenderer.invoke("control-total", v),
   permisos: (preguntar = true) => ipcRenderer.invoke("permisos", preguntar),

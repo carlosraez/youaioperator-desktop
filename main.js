@@ -304,6 +304,35 @@ ipcMain.handle("reiniciar-admin", async () => {
   return true;
 });
 
+// 🎬 Grabador de recetas (Windows): clics, campos y teclas exactos mientras el usuario enseña una tarea
+let grabadorProc = null, grabadorEventos = [], grabadorParada = "";
+ipcMain.handle("receta:inicio", () => {
+  if (process.platform !== "win32" || grabadorProc) return false;
+  const { spawn } = require("child_process");
+  const os = require("os");
+  grabadorEventos = [];
+  grabadorParada = path.join(os.tmpdir(), `youai-parar-${Date.now()}`);
+  const script = path.join(__dirname, "executor", "grabador.ps1").replace("app.asar", "app.asar.unpacked");
+  let propia = "0";
+  try { const b = win.getNativeWindowHandle(); propia = String(b.length >= 8 ? b.readBigUInt64LE(0) : b.readUInt32LE(0)); } catch {}
+  grabadorProc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Parada", grabadorParada, "-PropiaVentana", propia], { windowsHide: true });
+  let resto = "";
+  grabadorProc.stdout.on("data", (d) => {
+    resto += d.toString("utf8");
+    const lineas = resto.split(/\r?\n/); resto = lineas.pop();
+    for (const l of lineas) { try { const e = JSON.parse(l); if (e.tipo !== "fin") grabadorEventos.push(e); } catch {} }
+  });
+  grabadorProc.on("exit", () => { grabadorProc = null; });
+  return true;
+});
+ipcMain.handle("receta:fin", async () => {
+  if (!grabadorProc) return grabadorEventos.slice(0, 600);
+  try { require("fs").writeFileSync(grabadorParada, "1"); } catch {}
+  await new Promise((ok) => { const t = setTimeout(() => { try { grabadorProc?.kill(); } catch {} ok(); }, 3000); grabadorProc?.once("exit", () => { clearTimeout(t); ok(); }); });
+  try { require("fs").unlinkSync(grabadorParada); } catch {}
+  return grabadorEventos.slice(0, 600);
+});
+
 ipcMain.handle("reset:local", () => {
   try { observador?.apagar(); } catch {}
   try { operador?.activar(false); } catch {}
@@ -423,7 +452,7 @@ ipcMain.handle("config", () => ({
 // 🤝 Compartir el ordenador con una persona: si alguien está usando el ratón o el teclado,
 // el operador NO le quita el control. Espera a que suelte el ordenador (8 s sin tocar nada) y sigue.
 // Lo que no usa pantalla (archivos, Excel, webs por la extensión) lo sigue haciendo mientras tanto.
-const ACCIONES_PANTALLA = new Set(["activar_ventana", "abrir_programa", "clic", "doble_clic", "escribir", "pulsar_tecla", "desplazar", "clic_posicion", "teclear", "rellenar_pantalla", "pantalla"]);
+const ACCIONES_PANTALLA = new Set(["activar_ventana", "abrir_programa", "clic", "doble_clic", "escribir", "pulsar_tecla", "desplazar", "clic_posicion", "teclear", "rellenar_pantalla", "pantalla", "clic_relativo"]);
 let ultimaAccionPropia = 0;
 const IDLE_LIBRE = 8;
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));

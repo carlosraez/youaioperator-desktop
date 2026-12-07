@@ -204,7 +204,7 @@ function pintarCoste(fin = false) {
   el.style.opacity = fin ? "0.7" : "1";
 }
 let enRepeticion = false;
-const REPETIBLES = new Set(["abrir_programa", "activar_ventana", "clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "teclear", "rellenar_pantalla", "desplazar", "esperar"]);
+const REPETIBLES = new Set(["abrir_programa", "activar_ventana", "clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "clic_relativo", "teclear", "rellenar_pantalla", "desplazar", "esperar"]);
 function grabar(nombre, a, r) {
   if (!REPETIBLES.has(nombre) || enRepeticion) return;
   const sal = String(r?.salida || "");
@@ -264,12 +264,14 @@ async function repetirAprendido(a) {
         if (!hit) return await parar(`no encuentro la ventana «${p.n}»`);
         args = { id: Number(hit[1]) };
       }
+      let accionFinal = h;
       if ((h === "clic" || h === "doble_clic" || h === "escribir") && p.n) {
         const L = String((await api.accion("leer_ventana", { buscar: p.n }, {})).salida || "");
         const refs = [...L.matchAll(/\[(\d+)\][^«\n]*«([^»]*)»/g)];
-        const hit = refs.find((x) => x[2] === p.n) || refs[0];
-        if (!hit) return await parar(`no encuentro «${p.n}» en la ventana`);
-        args.ref = Number(hit[1]);
+        const hit = refs.find((x) => x[2] === p.n) || (refs.length === 1 ? refs[0] : null);
+        if (hit) args.ref = Number(hit[1]);
+        else if (p.f && h !== "escribir") { accionFinal = "clic_relativo"; args = { fx: p.f.fx, fy: p.f.fy, doble: h === "doble_clic" }; }
+        else return await parar(`no encuentro «${p.n}» en la ventana`);
       }
       if (h === "clic_posicion" && args.marca) {
         const m = p.n ? (await marcasPorTexto()).get(p.n) : null;
@@ -289,12 +291,12 @@ async function repetirAprendido(a) {
           else return await parar(`no encuentro «${txt || x.elemento || "un campo"}» en la pantalla`);
         }
       }
-      const r = await api.accion(h, args, { confirmado: false });
+      const r = await api.accion(accionFinal, args, { confirmado: false });
       (r.pasos || []).forEach(pasoVisible);
       if (r.confirmar) return await parar(`este paso necesita permiso (${r.confirmar}): hazlo tú con confirmar_con_usuario`);
       const sal = String(r.salida || "");
       if (/^(Error|⛔|BLOQUEADO)|No existe|no está visible/.test(sal)) return await parar(sal.slice(0, 200));
-      enRepeticion = false; grabar(h, args, { ...r, pasos: r.pasos }); if (p.n) grabacion[grabacion.length - 1].n = p.n; if (p.t) grabacion[grabacion.length - 1].t = p.t; enRepeticion = true;
+      enRepeticion = false; grabar(accionFinal, args, { ...r, pasos: r.pasos }); if (p.n) grabacion[grabacion.length - 1].n = p.n; if (p.t) grabacion[grabacion.length - 1].t = p.t; enRepeticion = true;
     }
     try { ultimaImagen = (await api.accion("ver_pantalla", {}, {})).imagen || null; } catch {}
     return `⚡ Hecho de corrido: ${pasos.length} pasos en ${Math.round((Date.now() - t0) / 1000)} s. Comprueba en la captura adjunta que el resultado es el correcto con los datos de este encargo; si está bien, terminar_tarea.`;
@@ -994,7 +996,7 @@ function pintarJuntar(t) {
       div.querySelectorAll("button").forEach((x) => (x.disabled = true));
       b.textContent = "Juntando…";
       try {
-        const r = await apiTareas("juntar", { destinoId: o.id, nombre: $("tareaNombre").value.trim(), instrucciones: $("tareaInstrucciones").value.trim(), programas: editandoExtra.programas || [], borrarId: editandoId || undefined });
+        const r = await apiTareas("juntar", { destinoId: o.id, nombre: $("tareaNombre").value.trim(), instrucciones: $("tareaInstrucciones").value.trim(), programas: editandoExtra.programas || [], macro: editandoExtra.macro || undefined, datos: editandoExtra.datos || undefined, borrarId: editandoId || undefined });
         cerrarEditor();
         await cargarTareas();
         pintarMensaje(`🧩 Juntado en **«${r.nombre}»**: ahora es una sola tarea con todo lo que me has enseñado.`, "agente");
@@ -1011,7 +1013,7 @@ function pintarJuntar(t) {
 
 function abrirEditor(t) {
   editandoId = t?.id || null;
-  editandoExtra = { programas: t?.programas, ejemplos: t?.ejemplos };
+  editandoExtra = { programas: t?.programas, ejemplos: t?.ejemplos, macro: t?.macro, datos: t?.datos };
   $("editorTitulo").textContent = t?.ejemplos > 1 ? `Lo aprendido con ${t.ejemplos} ejemplos` : editandoId ? "Editar lo aprendido" : "Guardar lo aprendido";
   $("tareaNombre").value = t?.nombre || "";
   $("tareaInstrucciones").value = t?.instrucciones || "";
@@ -1059,7 +1061,7 @@ $("tareaGuardar").onclick = async () => {
   if (!nombre || !instrucciones) { $("tareaError").textContent = "Pon un nombre y las instrucciones."; $("tareaError").hidden = false; return; }
   $("tareaGuardar").disabled = true;
   try {
-    await apiTareas("guardar", { id: editandoId || undefined, nombre, instrucciones, programas: editandoExtra.programas, ejemplos: editandoExtra.ejemplos });
+    await apiTareas("guardar", { id: editandoId || undefined, nombre, instrucciones, programas: editandoExtra.programas, ejemplos: editandoExtra.ejemplos, macro: editandoExtra.macro || undefined, datos: editandoExtra.datos || undefined });
     const nueva = !editandoId;
     cerrarEditor();
     await cargarTareas();
@@ -1090,6 +1092,7 @@ function empezarGrabacion(idMejorar = null) {
     ? `Otro ejemplo de «${t.nombre}». (Opcional) ¿Qué cambia esta vez? p. ej. «ahora es una factura de venta»`
     : "(Opcional) Explica en una frase qué estás haciendo, p. ej. «Contabilizo las facturas de compra del mes»";
   api.grabarEmpezar();
+  api.recetaInicio?.().catch?.(() => {}); // 🎬 clics, campos y teclas exactos (Windows)
   if ($("grabandoVoz").checked) vozEmpezar();
   const inicio = Date.now();
   $("grabandoNota").value = "";
@@ -1107,6 +1110,7 @@ api.alGrabar((e) => {
 });
 $("grabandoCancelar").onclick = async () => {
   clearInterval(relojGrabacion);
+  api.recetaFin?.().catch?.(() => {});
   await vozParar(true);
   await api.grabarTerminar(true);
   $("grabando").hidden = true;
@@ -1115,6 +1119,8 @@ $("grabandoTerminar").onclick = async () => {
   clearInterval(relojGrabacion);
   const nota = $("grabandoNota").value.trim();
   const g = await api.grabarTerminar(false);
+  let receta = [];
+  try { receta = (await api.recetaFin?.()) || []; } catch {}
   const audioVoz = await vozParar();
   $("grabando").hidden = true;
   if (!g || !g.eventos.length) {
@@ -1129,7 +1135,7 @@ $("grabandoTerminar").onclick = async () => {
   }
   mostrarIndicador(mejorandoId ? "Aprendiendo de este nuevo ejemplo…" : "Entendiendo lo que has hecho…");
   try {
-    const t = await apiTareas("desdeGrabacion", { eventos: g.eventos, imagenes: g.imagenes, nota, explicacion: explicacion || undefined, segundos: g.segundos, mejorarId: mejorandoId || undefined });
+    const t = await apiTareas("desdeGrabacion", { eventos: g.eventos, imagenes: g.imagenes, receta, nota, explicacion: explicacion || undefined, segundos: g.segundos, mejorarId: mejorandoId || undefined });
     mejorandoId = null;
     quitarIndicador();
     abrirEditor(t);

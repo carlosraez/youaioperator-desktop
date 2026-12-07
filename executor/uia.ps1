@@ -1,4 +1,4 @@
-# ═══════════════════════════════════════════════════════════════════════════
+﻿# ═══════════════════════════════════════════════════════════════════════════
 # DropRAG Desktop — ejecutor de Windows (UI Automation)
 # Proceso persistente: lee órdenes JSON por stdin (una por línea) y responde
 # una línea JSON por orden: { id, ok, salida, refs?, ventana?, error? }
@@ -145,9 +145,46 @@ function Activar-Ventana($id) {
   return "Ventana de trabajo: «$(Nombre-Ventana $h)». Léela con leer_ventana."
 }
 
+# Busca un acceso directo o programa por nombre aproximado: Escritorio (usuario y público),
+# menú Inicio y barra de tareas. Así «aplifisa» encuentra «Aplifisa.lnk» aunque no esté en el PATH.
+function Buscar-Acceso([string]$nombre) {
+  $n = $nombre.ToLower() -replace '\.(lnk|exe)$',''
+  $sitios = @(
+    [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'),
+    [Environment]::GetFolderPath('StartMenu'), [Environment]::GetFolderPath('CommonStartMenu'),
+    (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')
+  ) | Where-Object { $_ -and (Test-Path $_) }
+  $todos = @()
+  foreach ($d in $sitios) {
+    try { $todos += Get-ChildItem -Path $d -Recurse -Depth 3 -Include *.lnk,*.exe,*.url,*.bat,*.cmd -ErrorAction SilentlyContinue } catch {}
+  }
+  $exacto = $todos | Where-Object { $_.BaseName.ToLower() -eq $n } | Select-Object -First 1
+  if ($exacto) { return $exacto.FullName }
+  $parecido = $todos | Where-Object { $_.BaseName.ToLower().Contains($n) -or $n.Contains($_.BaseName.ToLower()) } | Select-Object -First 1
+  if ($parecido) { return $parecido.FullName }
+  return $null
+}
+
+function Accesos-Escritorio {
+  $l = @()
+  foreach ($d in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))) {
+    if ($d -and (Test-Path $d)) { $l += Get-ChildItem -Path $d -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName } }
+  }
+  return (($l | Select-Object -Unique -First 40) -join ', ')
+}
+
 function Abrir-Programa($nombre) {
   $antes = [W32]::GetForegroundWindow()
-  Start-Process -FilePath $nombre
+  try {
+    Start-Process -FilePath $nombre -ErrorAction Stop
+  } catch {
+    $acceso = Buscar-Acceso $nombre
+    if (-not $acceso) {
+      throw "No encuentro «$nombre» para abrirlo. Accesos del Escritorio: $(Accesos-Escritorio). Si lo que te enseñaron fue pinchar un icono, haz eso: screenshot y doble clic en el icono (o abre la ruta exacta que aprendiste)."
+    }
+    Start-Process -FilePath $acceso -ErrorAction Stop
+    $nombre = "$nombre (acceso: $acceso)"
+  }
   for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Milliseconds 300
     $f = [W32]::GetForegroundWindow()
@@ -416,6 +453,14 @@ public static class Teclado {
   [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
   static void Enviar(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
+  public static void Combo(ushort mod, ushort vk) {
+    var a = new INPUT[4];
+    a[0].type = 1; a[0].u.ki.wVk = mod;
+    a[1].type = 1; a[1].u.ki.wVk = vk;
+    a[2].type = 1; a[2].u.ki.wVk = vk; a[2].u.ki.dwFlags = 2;
+    a[3].type = 1; a[3].u.ki.wVk = mod; a[3].u.ki.dwFlags = 2;
+    Enviar(a);
+  }
   public static void Tecla(ushort vk) {
     var a = new INPUT[2];
     a[0].type = 1; a[0].u.ki.wVk = vk;
@@ -517,6 +562,19 @@ function Pulsar-Tecla([string]$tecla) {
     }
   }
   $k = $partes[-1]; $kl = $k.ToLower()
+  # Tecla Windows (sola o Win+R, Win+D, Win+E…): SendKeys no la tiene, va por SendInput.
+  if ($kl -match '^(win|windows|super|meta|lwin)$' -or ($partes.Count -gt 1 -and $partes[0].ToLower() -match '^(win|windows|super|meta|lwin)$')) {
+    $vkWin = 0x5B
+    if ($partes.Count -eq 1) { [Teclado]::Tecla($vkWin) }
+    else {
+      $letra = [string]$partes[-1]
+      $vk = if ($letra.Length -eq 1) { [int][char]$letra.ToUpper() } else { 0 }
+      if ($vk -eq 0) { throw "Con Win solo se admite una letra (Win+R, Win+D, Win+E…)." }
+      [Teclado]::Combo($vkWin, [uint16]$vk)
+    }
+    Start-Sleep -Milliseconds 700
+    return "Pulsado $tecla."
+  }
   if ($TECLAS.ContainsKey($kl)) { $cod = $TECLAS[$kl] }
   elseif ($kl -match '^f([1-9]|1[0-2])$') { $cod = "{F$($Matches[1])}" }
   elseif ($k.Length -eq 1) { $cod = if ('+^%~(){}[]'.Contains($k)) { "{$k}" } else { $kl } }
@@ -859,6 +917,26 @@ function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
   return @{ salida = "Captura de «$nombreV» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $notaRemoto + $mt; marcas = $mt; imagen = $img }
 }
 
+# Clic en una posición RELATIVA de la ventana de trabajo (0..1), grabada al enseñar: iconos y botones sin nombre
+function Clic-Relativo($fx, $fy, [bool]$doble) {
+  $h = Objetivo
+  Comprobar-Permisos $h
+  Activar $h
+  $rc = New-Object W32+RECT
+  [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+  $sx = [int]($rc.Left + [double]$fx * ($rc.Right - $rc.Left)); $sy = [int]($rc.Top + [double]$fy * ($rc.Bottom - $rc.Top))
+  [W32]::SetCursorPos($sx, $sy) | Out-Null
+  Start-Sleep -Milliseconds 80
+  $veces = if ($doble) { 2 } else { 1 }
+  for ($i = 0; $i -lt $veces; $i++) {
+    [W32]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero)
+    [W32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 70
+  }
+  Start-Sleep -Milliseconds 300
+  return "Clic en la posición enseñada de «$(Nombre-Ventana $h)»." + (Seguir-Foco)
+}
+
 function Info-Punto($x, $y) {
   $c = $script:Captura
   if ($null -eq $c) { return @{ salida = ""; nombre = "" } }
@@ -922,6 +1000,7 @@ while ($true) {
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
       'ver_pantalla'    { $res = Ver-Pantalla ([bool]$a.silencioso) ([bool]$a.limpia) }
       'info_punto'      { $res = Info-Punto $a.x $a.y }
+      'clic_relativo'   { $res = @{ salida = (Clic-Relativo $a.fx $a.fy ([bool]$a.doble)) } }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
       'muestra'         { $res = Muestra ([bool]$a.imagen) }
