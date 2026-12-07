@@ -523,6 +523,26 @@ ipcMain.handle("abrir:accesibilidad", () => {
   return true;
 });
 
+// 🔄 SE ACTUALIZA SOLO: busca versión nueva al abrir y cada 4 h, la descarga en segundo plano y se instala
+// en cuanto no está trabajando (lo aprendido y la cuenta se conservan). En Mac (sin firma) avisa con el enlace.
+let actualizacionLista = null;
+function actualizaciones() {
+  if (!app.isPackaged) return;
+  let autoUpdater;
+  try { ({ autoUpdater } = require("electron-updater")); } catch { return; }
+  const enWindows = process.platform === "win32";
+  autoUpdater.autoDownload = enWindows;
+  autoUpdater.autoInstallOnAppQuit = enWindows;
+  autoUpdater.on("update-available", (i) => { if (!enWindows) win?.webContents.send("actualizacion:mac", i?.version || ""); });
+  autoUpdater.on("update-downloaded", (i) => { actualizacionLista = i?.version || "nueva"; win?.webContents.send("actualizacion:lista", actualizacionLista); });
+  autoUpdater.on("error", (e) => console.warn("🔄 actualización:", String(e?.message || e).slice(0, 200)));
+  const buscar = () => autoUpdater.checkForUpdates().catch(() => {});
+  setTimeout(buscar, 20000);
+  setInterval(buscar, 4 * 3600 * 1000);
+  ipcMain.handle("actualizacion:instalar", () => { if (actualizacionLista) { try { mostrarBorde(false); } catch {} autoUpdater.quitAndInstall(true, true); } return !!actualizacionLista; });
+}
+app.whenReady().then(() => actualizaciones());
+
 app.whenReady().then(() => { if (process.platform === "darwin" && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, "build", "icon.png")); } catch {} } });
 app.whenReady().then(() => {
   // Solo la ventana de la app puede pedir el micrófono (para dictar); nada más

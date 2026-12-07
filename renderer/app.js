@@ -1140,6 +1140,21 @@ $("log").addEventListener("click", (e) => {
   $("entrada").focus();
 });
 $("parar").onclick = () => { parado = true; };
+// 🔄 Actualización descargada: se instala sola en cuanto no hay ninguna tarea en marcha (avisa 30 s antes)
+api.alActualizacion?.((version) => {
+  const intentar = () => {
+    if (tareaEnMarcha()) return setTimeout(intentar, 30000);
+    const m = pintarMensaje(`🔄 Hay una versión nueva de YouAI Operator (${version}). Me actualizo solo en 30 segundos; no pierdes nada de lo aprendido.`, "agente nota");
+    let cancelado = false;
+    botonesEn(m, [["Actualizar ya", "principal", () => api.instalarActualizacion()], ["Ahora no", "sec", () => { cancelado = true; m.remove(); setTimeout(intentar, 3 * 3600 * 1000); }]]);
+    setTimeout(() => { if (!cancelado && !tareaEnMarcha()) api.instalarActualizacion(); else if (!cancelado) intentar(); }, 30000);
+  };
+  intentar();
+});
+api.alActualizacionMac?.((version) => {
+  const m = pintarMensaje(`🔄 Hay una versión nueva de YouAI Operator (${version}). En Mac se instala a mano: descárgala y arrástrala a Aplicaciones (no pierdes nada de lo aprendido).`, "agente nota");
+  botonesEn(m, [["Descargar", "principal", () => api.abrirExterno("https://youaioperator.com/")]]);
+});
 // Latido del borde «trabajando» mientras hay una tarea en marcha; al cerrar la ventana se quita
 setInterval(() => { if (tareaEnMarcha()) api.latido?.().catch?.(() => {}); }, 20000);
 window.addEventListener("beforeunload", () => { try { api.trabajando?.(false); } catch {} });

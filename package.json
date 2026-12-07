@@ -1,7 +1,7 @@
 {
   "name": "droprag-desktop",
   "productName": "YouAI Operator",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "description": "YouAI Operator: operadores de IA que hacen el trabajo en los programas del ordenador",
   "author": "Generationstar S.L.",
   "private": true,
@@ -83,6 +83,7 @@
     "icon": "build/icon.png"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "mammoth": "^1.13.0",
     "unpdf": "^2.2.3",
