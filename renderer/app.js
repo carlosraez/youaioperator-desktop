@@ -868,6 +868,57 @@ function pintarTareas() {
   }
 }
 
+// 🎙 Dictar en cualquier caja: pulsas, hablas, vuelves a pulsar y el texto aparece en la caja
+function ponerMicro(boton, caja) {
+  if (!boton || !caja) return;
+  let rec = null, flujo = null, trozos = [];
+  boton.onclick = async () => {
+    if (rec) { rec.stop(); return; }
+    try { flujo = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { boton.textContent = "🎙 No hay micrófono"; return; }
+    const tipo = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+    rec = new MediaRecorder(flujo, { ...(tipo ? { mimeType: tipo } : {}), audioBitsPerSecond: 24000 });
+    trozos = [];
+    rec.ondataavailable = (e) => e.data.size && trozos.push(e.data);
+    rec.onstop = async () => {
+      flujo.getTracks().forEach((t) => t.stop());
+      rec = null;
+      boton.textContent = "⏳ Pasándolo a texto…"; boton.disabled = true;
+      try {
+        const t = await transcribir(new Blob(trozos, { type: tipo || "audio/webm" }));
+        caja.value = (caja.value ? caja.value.trim() + "\n" : "") + t;
+        caja.dispatchEvent(new Event("input"));
+      } catch (e) { pintarMensaje(`No he podido entender el audio (${e.message}). Prueba otra vez o escríbelo.`, "agente error"); }
+      boton.disabled = false; boton.textContent = "🎙 Seguir hablando";
+    };
+    rec.start(1000);
+    boton.textContent = "⏹ Parar y pasar a texto";
+  };
+}
+
+// ❓ Lo que no le quedó claro al aprender: lo pregunta AL MOMENTO (no se queda escondido en las notas)
+function preguntarDudas(t) {
+  const txt = String(t?.instrucciones || "");
+  const m = txt.match(/\*\*Dudas\*\*:?\s*([\s\S]*?)(\n\s*\*\*|$)/i);
+  if (!m) return;
+  const dudas = m[1].split(/\n/).map((l) => l.replace(/^\s*[-*•\d.)]+\s*/, "").trim()).filter((l) => l.length > 8 && !/^(ninguna|no hay)/i.test(l)).slice(0, 5);
+  if (!dudas.length) return;
+  const msg = pintarMensaje(`❓ **Me han quedado ${dudas.length === 1 ? "una duda" : `${dudas.length} dudas`} de «${t.nombre}».** Contéstamelas ahora y lo apunto para no tener que preguntarte nunca más:\n\n${dudas.map((d, i) => `${i + 1}. ${d}`).join("\n")}`, "agente");
+  const caja = document.createElement("div");
+  caja.className = "dudas-resp";
+  caja.innerHTML = `<textarea rows="3" placeholder="Escribe aquí tus respuestas (1. …, 2. …) o pulsa 🎙 y contéstalas hablando"></textarea><button type="button" class="dudas-micro">🎙 Contestar hablando</button>`;
+  msg.appendChild(caja);
+  ponerMicro(caja.querySelector(".dudas-micro"), caja.querySelector("textarea"));
+  botonesEn(msg, [
+    ["Responder", "principal", () => {
+      const r = caja.querySelector("textarea").value.trim();
+      if (!r) return;
+      caja.remove();
+      hacerTarea(`Respuestas a tus dudas sobre la tarea «${t.nombre}» (programas: ${(t.programas || []).join(", ") || "—"}):\nDUDAS:\n${dudas.map((d, i) => `${i + 1}. ${d}`).join("\n")}\nRESPUESTAS DEL USUARIO:\n${r}\n\nApunta cada respuesta con apuntar_en_mapa en el programa que corresponda (frases claras, para usarlas siempre) y contesta solo «Apuntado» con un resumen de una línea. No hagas ninguna otra acción.`, [], { mostrar: `✍️ ${r}` });
+    }],
+    ["Ahora no", "sec", () => caja.remove()],
+  ]);
+}
+
 function abrirEditor(t) {
   editandoId = t?.id || null;
   editandoExtra = { programas: t?.programas, ejemplos: t?.ejemplos };
@@ -877,6 +928,14 @@ function abrirEditor(t) {
   $("tareaBorrar").hidden = !editandoId;
   $("tareaError").hidden = true;
   $("editorTarea").hidden = false;
+  // 🎙 En el editor también se puede explicar hablando (se añade al final, p. ej. las respuestas a las dudas)
+  if (!document.getElementById("editorMicro")) {
+    const b = document.createElement("button");
+    b.type = "button"; b.id = "editorMicro"; b.className = "dudas-micro";
+    b.textContent = "🎙 Explicárselo hablando (se añade al final)";
+    $("tareaInstrucciones").insertAdjacentElement("afterend", b);
+    ponerMicro(b, $("tareaInstrucciones"));
+  }
   (t?.nombre ? $("tareaInstrucciones") : $("tareaNombre")).focus();
 }
 function cerrarEditor() { $("editorTarea").hidden = true; editandoId = null; }
@@ -982,6 +1041,7 @@ $("grabandoTerminar").onclick = async () => {
     mejorandoId = null;
     quitarIndicador();
     abrirEditor(t);
+    preguntarDudas(t);
   } catch (err) {
     quitarIndicador();
     pintarMensaje(`No he podido crear la tarea a partir de la grabación: ${err.message}`, "agente error");
