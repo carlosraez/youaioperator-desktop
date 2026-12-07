@@ -512,3 +512,5 @@ button.icono{position:relative}
 .aviso-caja a{color:#a99dff}
 .aviso-caja button{width:100%;padding:12px;border-radius:12px;font-weight:600}
 .aviso-caja button:disabled{opacity:.5}
+
+#sinPreguntar.activo { background: rgba(124,58,237,.25); border-color: #7c3aed; color: #e9d5ff; }

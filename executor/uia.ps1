@@ -58,7 +58,7 @@ $script:soyAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.Win
 function Comprobar-Permisos([IntPtr]$h) {
   if ($script:soyAdmin) { return }
   if ([W32]::Elevado($h)) {
-    throw "«$(Nombre-Ventana $h)» se está ejecutando como ADMINISTRADOR y Windows no deja que otro programa le haga clic ni escriba en él. Solución (una vez): cierra YouAI Operator y ábrelo con botón derecho › «Ejecutar como administrador». Díselo al usuario con estas palabras y espera."
+    throw "NECESITA_ADMIN: «$(Nombre-Ventana $h)» se está ejecutando como ADMINISTRADOR y Windows no deja que otro programa lo vea, le haga clic ni escriba en él. Dile al usuario que pulse el botón «Reiniciar como administrador» que le aparece (solo hace falta una vez) y para aquí."
   }
 }
 
@@ -203,6 +203,7 @@ function Valor-Cache($e) {
 function Leer-Ventana([string]$buscar) {
   $b = ([string]$buscar).Trim().ToLowerInvariant()
   $h = Objetivo
+  Comprobar-Permisos $h
   $todos = $null
   try { $todos = Elementos-Rapido $h } catch {}
   if ($null -eq $todos) { return Leer-Ventana-Lento $buscar }
@@ -709,6 +710,7 @@ function Texto-Marcas($lineas, [string]$cabecera) {
 # y, tras una acción, solo enseña a la IA lo que ha CAMBIADO (o nada si sigue igual).
 function Ver-Pantalla([bool]$silencioso) {
   $h = Objetivo
+  Comprobar-Permisos $h
   if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 300 }
   # 1) Esperar a que el programa termine de reaccionar (sin esperas fijas): dos fotos seguidas iguales
   $cap = Capturar $h

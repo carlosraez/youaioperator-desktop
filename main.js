@@ -287,6 +287,23 @@ ipcMain.handle("operador:elegirCarpeta", async () => {
 
 // 🧹 Empezar de cero: borra lo que el operador sabe y ha hecho EN ESTE ORDENADOR
 // (reglas, registro, observación, conversaciones). La sesión se mantiene.
+// 🛡️ Programas que van «como administrador» (Aplifisa, A3…): YouAI también tiene que ir así para verlos.
+// Se marca para que SIEMPRE arranque como administrador y se reinicia ya.
+ipcMain.handle("reiniciar-admin", async () => {
+  if (process.platform !== "win32") return false;
+  const { execFile } = require("child_process");
+  const exe = process.execPath;
+  if (app.isPackaged) {
+    await new Promise((ok) => execFile("reg", ["add", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", "/v", exe, "/t", "REG_SZ", "/d", "~ RUNASADMIN", "/f"], () => ok()));
+  }
+  const args = app.isPackaged ? [] : process.argv.slice(1);
+  const lista = args.length ? ` -ArgumentList ${args.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(",")}` : "";
+  execFile("powershell.exe", ["-NoProfile", "-Command", `Start-Process -FilePath '${exe.replace(/'/g, "''")}'${lista} -Verb RunAs`], (err) => {
+    if (!err) app.exit(0);
+  });
+  return true;
+});
+
 ipcMain.handle("reset:local", () => {
   try { observador?.apagar(); } catch {}
   try { operador?.activar(false); } catch {}

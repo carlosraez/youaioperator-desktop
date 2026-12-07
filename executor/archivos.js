@@ -22,9 +22,38 @@ const PROHIBIDA = [
   /[\\/](\.ssh|\.aws|\.gnupg|\.config|Keychains|AppData)([\\/]|$)/i,
 ];
 
+// 🌐 Unidades de red (W:, Z:…): cuando YouAI va «como administrador», Windows no le enseña las unidades
+// conectadas por el usuario. Se traduce la letra a su ruta de red real (\\servidor\carpeta), que sí se ve.
+let unidadesRed = null;
+function unidadesDeRed() {
+  if (unidadesRed) return unidadesRed;
+  unidadesRed = {};
+  if (process.platform !== "win32") return unidadesRed;
+  try {
+    const { execFileSync } = require("child_process");
+    const out = execFileSync("reg", ["query", "HKCU\\Network", "/s", "/v", "RemotePath"], { encoding: "utf8", timeout: 5000, windowsHide: true });
+    let letra = null;
+    for (const l of out.split(/\r?\n/)) {
+      const k = l.match(/\\Network\\([A-Za-z])\s*$/);
+      if (k) { letra = k[1].toUpperCase(); continue; }
+      const v = l.match(/RemotePath\s+REG_\w+\s+(.+)$/);
+      if (v && letra) unidadesRed[letra] = v[1].trim();
+    }
+  } catch {}
+  return unidadesRed;
+}
+function rutaDeRed(r) {
+  const m = String(r || "").match(/^([A-Za-z]):[\\/]?(.*)$/);
+  if (!m || process.platform !== "win32") return r;
+  try { if (require("fs").existsSync(`${m[1]}:\\`)) return r; } catch {}
+  const unc = unidadesDeRed()[m[1].toUpperCase()];
+  return unc ? path.win32.join(unc, m[2] || "") : r;
+}
+
 function resolver(ruta) {
   let r = String(ruta || "").trim().replace(/^["']|["']$/g, "");
   if (!r) throw new Error("Falta la ruta.");
+  r = rutaDeRed(r);
   const partes = r.split(/[\\/]/);
   const alias = ALIAS[partes[0].toLowerCase()];
   if (alias) r = path.join(getPath(alias), ...partes.slice(1));
@@ -279,4 +308,5 @@ async function ejecutarArchivo(nombre, a = {}, opciones = {}) {
   return null;
 }
 
-module.exports = { NOMBRES_ARCHIVOS: NOMBRES, ejecutarArchivo, resolver };
+module.exports = {
+  rutaDeRed, NOMBRES_ARCHIVOS: NOMBRES, ejecutarArchivo, resolver };

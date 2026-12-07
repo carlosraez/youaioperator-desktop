@@ -41,7 +41,7 @@ async function captura() {
 }
 
 const { PuenteNavegador } = require("./puente-navegador");
-const { NOMBRES_ARCHIVOS, ejecutarArchivo } = require("./archivos");
+const { NOMBRES_ARCHIVOS, ejecutarArchivo, rutaDeRed } = require("./archivos");
 let puente = null;
 
 // Herramientas web_* del agente → acciones de la extensión de Chrome
@@ -157,6 +157,8 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   if (!DESCRIPCION[nombre]) return { pasos: [], salida: `Herramienta desconocida en el escritorio: ${nombre}` };
   if (!ejecutor) return noWindows();
 
+  // Unidades de red (W:…) que no se ven yendo como administrador → su ruta de red real
+  if (nombre === "abrir_programa" && /^[A-Za-z]:[\\/]/.test(String(a.nombre || ""))) a = { ...a, nombre: rutaDeRed(String(a.nombre)) };
   const r = riesgo(nombre, a);
   if (r.nivel === "bloqueado") return bloqueado(r.motivo);
   if (r.nivel === "confirmar" && !opciones.confirmado) return { pasos: [], confirmar: r.motivo };

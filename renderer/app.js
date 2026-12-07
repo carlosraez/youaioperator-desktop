@@ -173,6 +173,35 @@ class Duda extends Error { constructor(p) { super(p); this.pregunta = String(p |
 // ⚡ REPETIR LO APRENDIDO: como una persona que ya sabe el camino. Se graba lo que funcionó en cada tarea
 // y, la próxima vez, se repite de corrido sin preguntarle a la IA en cada clic (solo al principio y al final).
 let grabacion = [];
+// 🛡️ El programa va como administrador: un botón para reiniciar YouAI igual (una sola vez; después arranca siempre así)
+let avisoAdminMostrado = false;
+function avisoAdmin(programa) {
+  if (avisoAdminMostrado) return;
+  avisoAdminMostrado = true;
+  const m = pintarMensaje(`🛡️ **${programa}** funciona «como administrador» y Windows no me deja verlo ni tocarlo si yo no voy igual.\n\nPulsa el botón: me reinicio como administrador (Windows te preguntará «¿Permitir cambios?» → **Sí**). Solo hace falta una vez: a partir de ahora arrancaré siempre así. Luego escríbeme «sigue».`, "agente");
+  botonesEn(m, [["Reiniciar como administrador", "principal", async () => {
+    try { localStorage.setItem("youai_pendiente", JSON.stringify({ convId, cuando: Date.now(), tarea: String(convTitulo || "").slice(0, 80) })); } catch {}
+    await api.reiniciarAdmin();
+  }]]);
+}
+// ✍️ Lo que escribes MIENTRAS trabaja: se le pasa en el siguiente paso, sin pararle (como decírselo a un compañero)
+let mensajesEnMarcha = [];
+const tareaEnMarcha = () => $("enviar").hidden && !$("parar").hidden;
+const sinPreguntar = () => { try { return localStorage.getItem("youai_sinPreguntar") === "1"; } catch { return false; } };
+// 💶 Coste en directo de la tarea (solo cuentas del equipo: el servidor no lo manda a los clientes)
+let costeTarea = { eur: 0, pasos: 0, inicio: Date.now(), visto: false };
+const eur = (x) => `${(Number(x) || 0).toLocaleString("es-ES", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} €`;
+function pintarCoste(fin = false) {
+  let el = document.getElementById("costeVivo");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "costeVivo";
+    el.style.cssText = "position:fixed;left:12px;bottom:12px;z-index:50;background:rgba(124,58,237,.92);color:#fff;font:600 12px system-ui;padding:6px 10px;border-radius:999px;box-shadow:0 4px 12px rgba(0,0,0,.3);pointer-events:none";
+    document.body.appendChild(el);
+  }
+  el.textContent = `💶 ${eur(costeTarea.eur)} · ${costeTarea.pasos} pasos${fin ? " · terminado" : ""}`;
+  el.style.opacity = fin ? "0.7" : "1";
+}
 let enRepeticion = false;
 const REPETIBLES = new Set(["abrir_programa", "activar_ventana", "clic", "doble_clic", "escribir", "pulsar_tecla", "clic_posicion", "teclear", "rellenar_pantalla", "desplazar", "esperar"]);
 function grabar(nombre, a, r) {
@@ -278,6 +307,7 @@ async function ejecutarHerramienta(nombre, a) {
   if (desatendido && (nombre === "confirmar_con_usuario" || nombre === "preguntar_usuario")) throw new Duda(a.pregunta);
   if (nombre === "confirmar_con_usuario") {
     if (siATodo) return "sí (el usuario ya dio permiso para toda la tarea)";
+    if (sinPreguntar() && !/borra|elimina|firma|publica|pag|transfer/i.test(String(a.pregunta || ""))) { pintarPaso("✔️ Sigo sin preguntar (modo sin preguntar)"); return "sí (el usuario trabaja en modo «sin preguntar»: decide tú lo razonable y sigue sin volver a preguntar; solo para borrar, firmar, publicar o pagar se pregunta)"; }
     pintarPaso("Pidiendo confirmación");
     const r = await preguntar(a.pregunta, true);
     aprobacionPrevia = /^sí/i.test(r);
@@ -296,6 +326,7 @@ async function ejecutarHerramienta(nombre, a) {
   let r = await api.accion(nombre, a, { confirmado: siATodo });
   (r.pasos || []).forEach(pasoVisible);
   ultimaImagen = r.imagen || null;
+  if (/NECESITA_ADMIN/.test(String(r.salida || ""))) avisoAdmin(String(r.salida).match(/«([^»]+)»/)?.[1] || "ese programa");
   // Si macOS ha denegado el permiso de verdad, se ofrece el botón para activarlo
   if (CFG.plataforma === "darwin" && /Accesibilidad/.test(String(r.salida || ""))) {
     const p = await api.permisos(false);
@@ -304,6 +335,8 @@ async function ejecutarHerramienta(nombre, a) {
   if (r.confirmar) {
     let ok = aprobacionPrevia;
     aprobacionPrevia = false;
+    // 🔓 «Sin preguntar»: trabaja solo y se da permiso para enviar/registrar; borrar, firmar, publicar o cerrar ventanas SIEMPRE se pregunta
+    if (!ok && sinPreguntar() && !/borra|firma|publica|cerrar la ventana|elimina/i.test(r.confirmar)) { ok = true; pintarPaso(`✔️ Permitido (modo sin preguntar): ${r.confirmar}`); }
     if (!ok && desatendido) throw new Duda(`Necesito tu permiso para: ${r.confirmar}`);
     if (!ok) ok = await confirmarAccion(r.confirmar);
     if (!ok) return "El usuario NO ha permitido esta acción. No la repitas; pregunta qué prefiere o continúa con otra cosa.";
@@ -410,6 +443,11 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
   desatendido = opc.desatendido ? opc : null;
   const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
   grabacion = [];
+  costeTarea = { eur: 0, pasos: 0, inicio: Date.now(), visto: false };
+  const phAntes = $("entrada").placeholder;
+  $("entrada").placeholder = "Mientras trabaja, escríbele más cosas: se las paso sin pararle…";
+  setTimeout(() => {}, 0);
+  window.__phAntes = phAntes;
   api.trabajando?.(true).catch?.(() => {});
   ultimoResultado = { estado: "hecho" };
   let dudaPendiente = null;
@@ -438,6 +476,10 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         } else { ultimoResultado = { estado: "parado" }; pintarMensaje("Tarea parada.", "agente"); }
         break;
       }
+      if (mensajesEnMarcha.length) {
+        const nuevos = mensajesEnMarcha.splice(0);
+        historial.push({ role: "user", content: `(Mensaje nuevo del usuario MIENTRAS trabajas — tenlo en cuenta desde ya y sigue con la tarea sin pararte; si cambia lo que estabas haciendo, adáptate):\n${nuevos.join("\n")}` });
+      }
       compactarHistorial();
       const r = await fetch(CFG.endpoint, {
         method: "POST",
@@ -448,6 +490,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
       if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; err.pausa = r.status === 402 || r.status === 429 || r.status >= 500; throw err; }
       historial.push(...(d.output || []));
       ultimoLoteSalida = new Set(d.output || []);
+      if (d.coste) { costeTarea.visto = true; costeTarea.eur += Number(d.coste.pasoEur) || 0; costeTarea.pasos++; pintarCoste(); }
 
       for (const it of d.output || []) {
         if (it.type !== "function_call" || !["buscar_web", "leer_url"].includes(it.name)) continue;
@@ -516,7 +559,10 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
       botonesEn(m, [["Ver planes", "principal", () => api.abrirExterno("https://youaioperator.com/#precios")]]);
     } else pintarMensaje(`Error: ${e.message}`, "agente error");
   } finally {
+    if (window.__phAntes != null) $("entrada").placeholder = window.__phAntes;
+    if (mensajesEnMarcha.length && !parado) { const resto = mensajesEnMarcha.splice(0).join("\n"); setTimeout(() => hacerTarea(resto, [], { mostrar: `↪︎ ${resto}` }), 300); }
     api.trabajando?.(false).catch?.(() => {});
+    if (costeTarea.visto) { pintarCoste(true); pintarMensaje(`💶 Esta tarea nos ha costado **${eur(costeTarea.eur)}** · ${costeTarea.pasos} pasos de IA · ${Math.round((Date.now() - costeTarea.inicio) / 1000)} s _(solo lo ve el equipo)_`, "agente nota"); }
     quitarIndicador();
     cerrarGrupoPasos();
     api.finTarea().catch(() => {});
@@ -1034,10 +1080,28 @@ $("log").addEventListener("click", (e) => {
   $("entrada").focus();
 });
 $("parar").onclick = () => { parado = true; };
+// 🔓 Modo «sin preguntar» (se recuerda)
+function pintarSinPreguntar() {
+  const b = $("sinPreguntar"); if (!b) return;
+  b.textContent = sinPreguntar() ? "🔓 Sin preguntar" : "🔒 Pregunta";
+  b.classList.toggle("activo", sinPreguntar());
+}
+$("sinPreguntar")?.addEventListener("click", () => {
+  try { localStorage.setItem("youai_sinPreguntar", sinPreguntar() ? "0" : "1"); } catch {}
+  pintarSinPreguntar();
+});
+pintarSinPreguntar();
 api.alParar?.(() => { parado = true; });
 $("enviar").onclick = () => {
   const t = $("entrada").value.trim();
   if (!t && !adjuntos.length) return;
+  if (tareaEnMarcha() && modo !== "chat") {
+    mensajesEnMarcha.push(t);
+    $("entrada").value = "";
+    $("entrada").style.height = "auto";
+    pintarMensaje(`${t}\n\n_↪︎ Se lo paso ahora mismo, sin pararle._`, "usuario");
+    return;
+  }
   const imagenes = adjuntos;
   adjuntos = [];
   pintarAdjuntos();
@@ -1050,7 +1114,7 @@ $("entrada").addEventListener("input", () => {
   const e = $("entrada"); e.style.height = "auto"; e.style.height = Math.min(e.scrollHeight, 180) + "px";
 });
 $("entrada").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!$("enviar").hidden) $("enviar").click(); }
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!$("enviar").hidden || tareaEnMarcha()) $("enviar").click(); }
 });
 $("encima").onchange = () => api.encima($("encima").checked);
 
