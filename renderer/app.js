@@ -919,6 +919,49 @@ function preguntarDudas(t) {
   ]);
 }
 
+function tareasParecidas(t) {
+  const pal = (x) => new Set(String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length > 3));
+  const mias = pal(`${t?.nombre || ""} ${(t?.programas || []).join(" ")} ${String(t?.instrucciones || "").slice(0, 600)}`);
+  return (tareas || [])
+    .filter((x) => x.id !== t?.id && !/^(📌|📚|🗺️)/u.test(x.nombre || ""))
+    .map((x) => {
+      const suyas = pal(`${x.nombre} ${(x.programas || []).join(" ")}`);
+      let p = 0; for (const w of suyas) if (mias.has(w)) p++;
+      if ((x.programas || []).some((pr) => (t?.programas || []).includes(pr))) p += 2;
+      return { x, p };
+    })
+    .filter((y) => y.p >= 2).sort((a, b) => b.p - a.p).slice(0, 3).map((y) => y.x);
+}
+function pintarJuntar(t) {
+  document.getElementById("editorJuntar")?.remove();
+  const otras = tareasParecidas(t);
+  if (!otras.length) return;
+  const div = document.createElement("div");
+  div.id = "editorJuntar";
+  div.className = "editor-juntar";
+  div.innerHTML = `<span>🧩 ¿Esto es parte de otra tarea? Júntalo para que sea una sola:</span>`;
+  for (const o of otras) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "sec"; b.textContent = `Añadir a «${o.nombre}»`;
+    b.onclick = async () => {
+      div.querySelectorAll("button").forEach((x) => (x.disabled = true));
+      b.textContent = "Juntando…";
+      try {
+        const r = await apiTareas("juntar", { destinoId: o.id, nombre: $("tareaNombre").value.trim(), instrucciones: $("tareaInstrucciones").value.trim(), programas: editandoExtra.programas || [], borrarId: editandoId || undefined });
+        cerrarEditor();
+        await cargarTareas();
+        pintarMensaje(`🧩 Juntado en **«${r.nombre}»**: ahora es una sola tarea con todo lo que me has enseñado.`, "agente");
+      } catch (e) {
+        div.querySelectorAll("button").forEach((x) => (x.disabled = false));
+        b.textContent = `Añadir a «${o.nombre}»`;
+        pintarMensaje(`No he podido juntarlo: ${e.message}`, "agente error");
+      }
+    };
+    div.appendChild(b);
+  }
+  $("tareaNombre").insertAdjacentElement("beforebegin", div);
+}
+
 function abrirEditor(t) {
   editandoId = t?.id || null;
   editandoExtra = { programas: t?.programas, ejemplos: t?.ejemplos };
@@ -928,6 +971,8 @@ function abrirEditor(t) {
   $("tareaBorrar").hidden = !editandoId;
   $("tareaError").hidden = true;
   $("editorTarea").hidden = false;
+  // 🧩 ¿Es parte de otra tarea que ya sabe? Un botón para juntarlo en UNA sola (como debe ser)
+  pintarJuntar(t);
   // 🎙 En el editor también se puede explicar hablando (se añade al final, p. ej. las respuestas a las dudas)
   if (!document.getElementById("editorMicro")) {
     const b = document.createElement("button");
