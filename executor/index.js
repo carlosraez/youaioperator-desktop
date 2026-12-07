@@ -154,6 +154,16 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   // 📁 Archivos y carpetas: directo, en cualquier sistema
   if (NOMBRES_ARCHIVOS.has(nombre)) return ejecutarArchivo(nombre, a, opciones);
   if (nombre === "rellenar_pantalla") return rellenarPantalla(a, opciones);
+  if (nombre === "pantalla") return accionPantalla(a.accion || {}, opciones);
+  if (nombre === "captura_pantalla") {
+    if (!ejecutor) return noWindows();
+    try {
+      const r = await ejecutor.enviar("ver_pantalla", { limpia: true }, 25000);
+      const m = String(r.salida || "").match(/«([^»]+)»/);
+      if (m) ultima = { ...ultima, ventana: m[1] };
+      return { pasos: [], salida: String(r.salida || ""), imagen: r.imagen };
+    } catch (e) { return { pasos: [], salida: `Error: ${String(e?.message || e)}` }; }
+  }
   if (!DESCRIPCION[nombre]) return { pasos: [], salida: `Herramienta desconocida en el escritorio: ${nombre}` };
   if (!ejecutor) return noWindows();
 
@@ -179,7 +189,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     // 👁️ Visión en cada lectura: junto al texto de la ventana, el agente VE su captura
     // (imprescindible con programas internos que no exponen sus botones)
     let imagen = res.imagen, marcas = "";
-    if (!imagen && VISION.has(nombre)) ({ imagen, marcas } = await captura());
+    if (!imagen && VISION.has(nombre) && !opciones.sinCaptura) ({ imagen, marcas } = await captura());
     const nota = nombre === "ver_pantalla" ? "" : imagen ? (/^\nSolo ha cambiado/.test(marcas) ? marcas : "\n(Captura de la ventana adjunta a continuación.)" + marcas) : marcas;
     return { pasos, salida: String(res.salida || "Hecho.") + nota, imagen, marcaTexto, ventana: ultima.ventana };
   } catch (e) {
@@ -188,6 +198,36 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
     pasos.push(`⚠️ ${corto(msg, 120)}`);
     return { pasos, salida: `Error: ${msg}` };
   }
+}
+
+// 🖥️ Acciones de la herramienta «computer» (uso de ordenador nativo): se traducen a las nuestras,
+// con los mismos frenos de seguridad (se mira QUÉ hay en el punto antes de pulsar)
+const TECLAS_CUA = { CTRL: "Ctrl", CONTROL: "Ctrl", CMD: "Ctrl", META: "Ctrl", SUPER: "Ctrl", ALT: "Alt", OPTION: "Alt", SHIFT: "Shift",
+  ENTER: "Enter", RETURN: "Enter", ESC: "Escape", ESCAPE: "Escape", TAB: "Tab", BACKSPACE: "Backspace", DELETE: "Supr", DEL: "Supr",
+  SPACE: "Space", ARROWUP: "Up", UP: "Up", ARROWDOWN: "Down", DOWN: "Down", ARROWLEFT: "Left", LEFT: "Left", ARROWRIGHT: "Right", RIGHT: "Right",
+  HOME: "Home", END: "End", PAGEUP: "PageUp", PAGEDOWN: "PageDown", INSERT: "Insert" };
+async function nombreEnPunto(x, y) {
+  try { const r = await ejecutor.enviar("info_punto", { x, y }, 8000); return { nombre: String(r.nombre || ""), password: !!r.password }; }
+  catch { return { nombre: "", password: false }; }
+}
+async function accionPantalla(acc, opciones = {}) {
+  if (!ejecutor) return noWindows();
+  const t = String(acc?.type || "");
+  const op = { ...opciones, sinCaptura: true };
+  if (t === "screenshot" || t === "move") return { pasos: [], salida: "Hecho." };
+  if (t === "wait") { await new Promise((ok) => setTimeout(ok, 1200)); return { pasos: ["Esperando"], salida: "Hecho." }; }
+  if (t === "click" || t === "double_click") {
+    const x = Number(acc.x), y = Number(acc.y);
+    const info = await nombreEnPunto(x, y);
+    return ejecutarAccion("clic_posicion", { x, y, doble: t === "double_click", derecho: acc.button === "right", elemento: info.nombre || "un punto de la pantalla" }, op);
+  }
+  if (t === "type") return ejecutarAccion("teclear", { texto: String(acc.text ?? ""), campo: "" }, op);
+  if (t === "keypress") {
+    const teclas = (Array.isArray(acc.keys) ? acc.keys : [acc.keys]).filter(Boolean).map((k) => TECLAS_CUA[String(k).toUpperCase()] || String(k));
+    return ejecutarAccion("pulsar_tecla", { tecla: teclas.join("+") }, op);
+  }
+  if (t === "scroll") return ejecutarAccion("desplazar", { direccion: Number(acc.scroll_y) < 0 ? "arriba" : "abajo" }, op);
+  return { pasos: [], salida: `La acción «${t}» no se puede hacer en este ordenador; usa clic, teclado o desplazar.` };
 }
 
 // ⚡ Rellenar de corrido: varios clics, textos y teclas sobre la MISMA captura, sin volver a mirar entre medias.

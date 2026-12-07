@@ -183,7 +183,7 @@
           <span><b>Conoce mi ordenador</b><small>Miro qué programas usas (solo nombres) y te digo qué trabajos te puedo quitar de encima.</small></span>
           <span class="flecha">›</span>
         </button>
-        <div class="capacidades solo-agente">
+        <div class="capacidades solo-agente" hidden>
           <span><i class="punto verde"></i>Excel</span>
           <span><i class="punto azul"></i>Word</span>
           <span><i class="punto celeste"></i>Outlook y correo</span>
@@ -286,7 +286,7 @@
     <div id="pregunta" hidden>
       <div class="pregunta-cab">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>
-        <span>El agente necesita tu respuesta</span>
+        <span>Necesito que me digas una cosa</span>
       </div>
       <p id="preguntaTexto"></p>
       <input id="preguntaInput" placeholder="Escribe tu respuesta (opcional)">
@@ -302,18 +302,19 @@
         <div id="adjuntos" hidden></div>
         <textarea id="entrada" rows="1" placeholder="¿Qué quieres que haga en tu ordenador?"></textarea>
         <div class="barra">
-          <button id="adjuntar" class="icono" type="button" title="Adjuntar imágenes o capturas">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
-          </button>
+          <div class="mas-wrap">
+            <button id="masBtn" class="icono mas" type="button" title="Más opciones">+</button>
+            <div id="masMenu" class="mas-menu" hidden>
+              <button id="adjuntar" type="button">📎 <span><b>Adjuntar</b><small>Capturas o imágenes</small></span></button>
+              <button type="button" class="solo-agente" data-ensename>● <span><b>Enséñame</b><small>Hazlo tú una vez y lo aprendo</small></span></button>
+              <button type="button" id="sinPreguntar" class="solo-agente">🔒 <span><b>Pregunta</b><small>Te pregunto antes de decisiones</small></span></button>
+            </div>
+          </div>
           <input id="ficheroImagen" type="file" accept="image/*" multiple hidden>
-          <button id="micro" class="icono" type="button" title="Dictar: pulsa, habla y vuelve a pulsar (solo graba mientras está en rojo)">
+          <button id="micro" class="icono" type="button" title="Dictar: pulsa, habla y vuelve a pulsar">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           </button>
-          <button type="button" class="grabar-barra solo-agente" data-ensename title="Enséñame: haz tú la tarea una vez mientras grabo, como si enseñaras a un empleado nuevo. Luego la hago yo.">
-            <i></i>Enséñame
-          </button>
-          <button type="button" id="sinPreguntar" class="grabar-barra solo-agente" title="Sin preguntar: trabaja solo de principio a fin y decide lo razonable. Solo te pregunta para borrar, firmar, publicar o pagar.">🔒 Pregunta</button>
-          <span class="ayuda">Enter para enviar · Pega o arrastra capturas</span>
+          <span class="ayuda"></span>
           <button id="enviar" class="redondo" title="Enviar">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>

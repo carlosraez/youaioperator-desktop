@@ -423,7 +423,7 @@ ipcMain.handle("config", () => ({
 // 🤝 Compartir el ordenador con una persona: si alguien está usando el ratón o el teclado,
 // el operador NO le quita el control. Espera a que suelte el ordenador (8 s sin tocar nada) y sigue.
 // Lo que no usa pantalla (archivos, Excel, webs por la extensión) lo sigue haciendo mientras tanto.
-const ACCIONES_PANTALLA = new Set(["activar_ventana", "abrir_programa", "clic", "doble_clic", "escribir", "pulsar_tecla", "desplazar", "clic_posicion", "teclear", "rellenar_pantalla"]);
+const ACCIONES_PANTALLA = new Set(["activar_ventana", "abrir_programa", "clic", "doble_clic", "escribir", "pulsar_tecla", "desplazar", "clic_posicion", "teclear", "rellenar_pantalla", "pantalla"]);
 let ultimaAccionPropia = 0;
 const IDLE_LIBRE = 8;
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));

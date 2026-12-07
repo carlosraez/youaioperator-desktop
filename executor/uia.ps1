@@ -9,7 +9,7 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Windows.Forms, System.Drawing
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -439,6 +439,7 @@ public static class Teclado {
 
 function Teclear([string]$t) {
   Comprobar-Permisos (Objetivo)
+  try { $f = $AE::FocusedElement; if ($f -and $f.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: el campo activo es de contraseña. Las contraseñas las escribe el usuario." } } catch { if ("$_" -match 'BLOQUEADO') { throw } }
   Activar (Objetivo)
   if ($t.Length -le 400) { [Teclado]::Escribir($t, 12); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
   return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
@@ -774,7 +775,7 @@ function Texto-Marcas($lineas, [string]$cabecera) {
 
 # Ver como una persona: espera a que la pantalla se quede quieta, recuerda la anterior
 # y, tras una acción, solo enseña a la IA lo que ha CAMBIADO (o nada si sigue igual).
-function Ver-Pantalla([bool]$silencioso) {
+function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
   $h = Objetivo
   Comprobar-Permisos $h
   if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 300 }
@@ -792,7 +793,7 @@ function Ver-Pantalla([bool]$silencioso) {
   # 2) ¿Qué ha cambiado desde lo último que vio la IA?
   $zona = $null; $nada = $false
   $p = $script:Previa; $c = $script:Captura
-  if ($silencioso -and $p -and $c -and $p.h -eq $h -and $c.h -eq $h -and $c.x -eq $rc.Left -and $c.y -eq $rc.Top -and $p.bmp.Width -eq $w -and $p.bmp.Height -eq $al) {
+  if ($silencioso -and -not $limpia -and $p -and $c -and $p.h -eq $h -and $c.h -eq $h -and $c.x -eq $rc.Left -and $c.y -eq $rc.Top -and $p.bmp.Width -eq $w -and $p.bmp.Height -eq $al) {
     $d = [Dif]::Cambios($p.bmp, $bmp, 40)
     if (Sin-Cambios $d) { $nada = $true }
     elseif (($d.Width * $d.Height) -lt ($w * $al * 0.35)) {
@@ -837,6 +838,11 @@ function Ver-Pantalla([bool]$silencioso) {
     $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
     $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
   }
+  if ($limpia) {
+    $script:Captura = @{ h = $h; x = $rc.Left; y = $rc.Top; k = $k; w = $bmp.Width; al = $bmp.Height }
+    $img = A-Jpeg $bmp; $bmp.Dispose()
+    return @{ salida = "Captura de «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px)."; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
+  }
   # Cuadrícula tenue cada 100 px con números: para lo que no tenga marca
   $gr = [System.Drawing.Graphics]::FromImage($bmp)
   $lapiz = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(60, 255, 0, 160)), 1
@@ -851,6 +857,22 @@ function Ver-Pantalla([bool]$silencioso) {
   $mt = Texto-Marcas $res.lineas "Marcas de esta captura"
   $notaRemoto = if ($cap.remoto) { " OJO: este programa va por ESCRITORIO REMOTO (corre en el servidor): por dentro no se ven sus botones, solo la imagen. Trabaja con las marcas naranjas (textos leídos), clic_posicion y el TECLADO (Tab, Enter, atajos): es lo más fiable." } else { "" }
   return @{ salida = "Captura de «$nombreV» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $notaRemoto + $mt; marcas = $mt; imagen = $img }
+}
+
+function Info-Punto($x, $y) {
+  $c = $script:Captura
+  if ($null -eq $c) { return @{ salida = ""; nombre = "" } }
+  $sx = [int]($c.x + [double]$x / $c.k); $sy = [int]($c.y + [double]$y / $c.k)
+  $nombre = ""; $pwd = $false; $tipo = ""
+  try {
+    $e = $AE::FromPoint((New-Object System.Windows.Point $sx, $sy))
+    if ($e) { $nombre = ([string]$e.Current.Name).Trim(); $pwd = [bool]$e.Current.IsPassword; $tipo = $e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '' }
+  } catch {}
+  if (-not $nombre -and $script:Marcas) {
+    $rx = $sx - $c.x; $ry = $sy - $c.y
+    foreach ($m in $script:Marcas.Values) { if ($rx -ge $m.x -and $rx -le ($m.x + $m.w) -and $ry -ge $m.y -and $ry -le ($m.y + $m.h)) { $nombre = $m.texto; break } }
+  }
+  return @{ salida = $nombre; nombre = $nombre; password = $pwd; tipo = $tipo }
 }
 
 # Modo "Enséñame": qué ventana y qué campo tiene el usuario delante (sin tocar nada)
@@ -898,7 +920,8 @@ while ($true) {
       'pulsar_tecla'    { $res = @{ salida = (Pulsar-Tecla ([string]$a.tecla)) } }
       'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
-      'ver_pantalla'    { $res = Ver-Pantalla ([bool]$a.silencioso) }
+      'ver_pantalla'    { $res = Ver-Pantalla ([bool]$a.silencioso) ([bool]$a.limpia) }
+      'info_punto'      { $res = Info-Punto $a.x $a.y }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
       'muestra'         { $res = Muestra ([bool]$a.imagen) }

@@ -521,3 +521,15 @@ button.icono{position:relative}
 
 .editor-juntar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 8px; padding: 8px; border-radius: 10px; background: rgba(124,58,237,.12); border: 1px solid rgba(124,58,237,.35); font-size: 12px; }
 .editor-juntar span { width: 100%; }
+
+/* Composer limpio: un «+» con las opciones */
+.mas-wrap { position: relative; }
+.icono.mas { font-size: 20px; font-weight: 600; line-height: 1; }
+.icono.mas.activo { color: #c4b5fd; }
+.mas-menu { position: absolute; bottom: 42px; left: 0; z-index: 40; min-width: 260px; padding: 6px; border-radius: 14px; background: #1b1a24; border: 1px solid rgba(255,255,255,.1); box-shadow: 0 12px 32px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 2px; }
+.mas-menu[hidden] { display: none; }
+.mas-menu button { display: flex; gap: 10px; align-items: center; text-align: left; background: transparent; border: 0; color: inherit; padding: 8px 10px; border-radius: 10px; cursor: pointer; font: inherit; }
+.mas-menu button:hover { background: rgba(255,255,255,.06); }
+.mas-menu button span { display: flex; flex-direction: column; }
+.mas-menu button small { opacity: .6; font-size: 11px; }
+#sinPreguntar.activo { background: rgba(124,58,237,.18); }

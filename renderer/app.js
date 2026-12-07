@@ -112,7 +112,7 @@ function pintarPaso(texto) {
   li.textContent = texto;
   grupoPasos.querySelector("ul").appendChild(li);
   const n = grupoPasos.querySelectorAll("li").length;
-  grupoPasos.querySelector(".etiqueta").textContent = `${n} ${n === 1 ? "acción" : "acciones"} en tu ordenador`;
+  grupoPasos.querySelector(".etiqueta").textContent = `Ver lo que he hecho · ${n} ${n === 1 ? "paso" : "pasos"}`;
   if (indicador) indicador.querySelector(".txt").textContent = texto;
   alFinal();
 }
@@ -172,6 +172,7 @@ class Duda extends Error { constructor(p) { super(p); this.pregunta = String(p |
 
 // ⚡ REPETIR LO APRENDIDO: como una persona que ya sabe el camino. Se graba lo que funcionó en cada tarea
 // y, la próxima vez, se repite de corrido sin preguntarle a la IA en cada clic (solo al principio y al final).
+const PIXEL_VACIO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 let grabacion = [];
 // 🛡️ El programa va como administrador: un botón para reiniciar YouAI igual (una sola vez; después arranca siempre así)
 let avisoAdminMostrado = false;
@@ -429,7 +430,10 @@ function pintarAdjuntos() {
   caja.hidden = adjuntos.length === 0;
 }
 
-$("adjuntar").onclick = () => $("ficheroImagen").click();
+$("adjuntar").onclick = () => { $("masMenu").hidden = true; $("ficheroImagen").click(); };
+$("masBtn").onclick = (e) => { e.stopPropagation(); $("masMenu").hidden = !$("masMenu").hidden; };
+document.addEventListener("click", (e) => { if (!e.target.closest(".mas-wrap")) $("masMenu").hidden = true; });
+$("masMenu").addEventListener("click", (e) => { if (e.target.closest("[data-ensename]")) $("masMenu").hidden = true; });
 $("ficheroImagen").onchange = async (e) => { await anadirImagenes([...e.target.files]); e.target.value = ""; };
 $("entrada").addEventListener("paste", (e) => {
   const imgs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
@@ -507,13 +511,56 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
           if (!/^sí/i.test(sigue)) { parado = true; quitarIndicador(); cerrarGrupoPasos(); pintarMensaje("Vale, paro aquí. Si quieres que siga, dímelo.", "agente"); break; }
         }
       }
+      // 🖥️ Uso de ordenador nativo: el modelo manda acciones de ratón y teclado y recibe una captura de la ventana
+      if (Array.isArray(d.computadora) && d.computadora.length) {
+        if (d.texto) { cerrarGrupoPasos(); pintarMensaje(d.texto, "agente"); }
+        for (const cc of d.computadora) {
+          let rechazo = null;
+          for (const accion of cc.acciones || []) {
+            if (parado) break;
+            acciones++;
+            let r = await api.accion("pantalla", { accion }, { confirmado: siATodo });
+            (r.pasos || []).forEach(pasoVisible);
+            if (r.confirmar) {
+              let ok = aprobacionPrevia;
+              aprobacionPrevia = false;
+              if (!ok && sinPreguntar() && !/borra|firma|publica|cerrar la ventana|elimina/i.test(r.confirmar)) { ok = true; pintarPaso(`✔️ Permitido (modo sin preguntar): ${r.confirmar}`); }
+              if (!ok && desatendido) { dudaPendiente = `Necesito tu permiso para: ${r.confirmar}`; parado = true; rechazo = "En pausa: se ha pedido permiso al usuario."; break; }
+              if (!ok) ok = await confirmarAccion(r.confirmar);
+              if (!ok) { rechazo = `El usuario NO ha permitido: ${r.confirmar}. No lo repitas; sigue con otra cosa o pregunta.`; break; }
+              r = await api.accion("pantalla", { accion }, { confirmado: true });
+              (r.pasos || []).forEach(pasoVisible);
+            }
+            const sal = String(r.salida || "");
+            if (/^(⛔|BLOQUEADO)|BLOQUEADO POR SEGURIDAD|NECESITA_ADMIN/.test(sal)) {
+              if (/NECESITA_ADMIN/.test(sal)) avisoAdmin(sal.match(/«([^»]+)»/)?.[1] || "ese programa");
+              rechazo = sal.slice(0, 400); break;
+            }
+            if (/^Error:/.test(sal)) { rechazo = sal.slice(0, 400); break; }
+          }
+          const cap = await api.accion("captura_pantalla", {}, {});
+          if (/NECESITA_ADMIN/.test(String(cap.salida || ""))) avisoAdmin(String(cap.salida).match(/«([^»]+)»/)?.[1] || "ese programa");
+          historial.push({
+            type: "computer_call_output",
+            call_id: cc.call_id,
+            acknowledged_safety_checks: cc.comprobaciones || [],
+            output: { type: "computer_screenshot", image_url: cap.imagen || PIXEL_VACIO },
+          });
+          if (rechazo || !cap.imagen) historial.push({ role: "user", content: rechazo || `(No se pudo hacer la captura: ${String(cap.salida || "").slice(0, 300)})` });
+        }
+        // Solo las 2 últimas capturas van enteras (ahorro)
+        const caps = historial.filter((i) => i.type === "computer_call_output");
+        caps.slice(0, -2).forEach((i) => { if (i.output?.image_url) i.output.image_url = PIXEL_VACIO; });
+        if (parado) continue;
+        if (!d.llamadas || d.llamadas.length === 0) continue;
+      }
       if (d.seguir) continue;
       if (!d.llamadas || d.llamadas.length === 0) {
         quitarIndicador();
         cerrarGrupoPasos();
         pintarMensaje(d.texto || "(sin respuesta)", "agente");
         ultimoResultado = { estado: "hecho", texto: d.texto || "" };
-        if (acciones > 0) ofrecerGuardar();
+        // (aprende solo al terminar: ya no hace falta «Guardar como tarea»)
         return;
       }
       if (d.texto) { cerrarGrupoPasos(); pintarMensaje(d.texto, "agente"); }
@@ -1206,7 +1253,8 @@ window.addEventListener("beforeunload", () => { try { api.trabajando?.(false); }
 // 🔓 Modo «sin preguntar» (se recuerda)
 function pintarSinPreguntar() {
   const b = $("sinPreguntar"); if (!b) return;
-  b.textContent = sinPreguntar() ? "🔓 Sin preguntar" : "🔒 Pregunta";
+  b.innerHTML = sinPreguntar() ? "🔓 <span><b>Sin preguntar</b><small>Trabaja solo; solo pregunta para borrar, firmar o pagar</small></span>" : "🔒 <span><b>Pregunta</b><small>Te pregunto antes de decisiones · pulsa para trabajar solo</small></span>";
+  $("masBtn")?.classList.toggle("activo", sinPreguntar());
   b.classList.toggle("activo", sinPreguntar());
 }
 $("sinPreguntar")?.addEventListener("click", () => {
