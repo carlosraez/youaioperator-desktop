@@ -129,7 +129,8 @@ function Listar-Ventanas {
       if ($c.ClassName -in @('Shell_TrayWnd', 'Progman', 'WorkerW')) { continue }
       $proc = try { (Get-Process -Id $c.ProcessId).ProcessName } catch { "?" }
       $marca = if ($h -eq $script:objetivo) { "  ← ventana de trabajo" } else { "" }
-      $lin.Add("id=$([int64]$h) · $($c.Name) · [$proc]$marca")
+      $rem = if ($proc -match '^(mstsc|msrdc|msrdcw|wfica32|CDViewer|rdpinit|rdpshell)$') { " (escritorio remoto)" } else { "" }
+      $lin.Add("id=$([int64]$h) · $($c.Name) · [$proc]$rem$marca")
     } catch {}
   }
   if ($lin.Count -eq 0) { return "No hay ventanas abiertas. Usa abrir_programa." }
@@ -402,16 +403,55 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
   return $(if ("$x" -like "M*") { "$que en $x «$y»." } else { "$que en ($x, $y) de la captura." }) + (Seguir-Foco) + " Mira el resultado con ver_pantalla."
 }
 
+# ⌨️ Escribir tecla a tecla como una persona (SendInput Unicode). No usa el portapapeles, que en
+# programas de contabilidad y escritorios remotos suele estar ocupado o bloqueado («error del portapapeles»).
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class Teclado {
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
+  static void Enviar(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
+  public static void Tecla(ushort vk) {
+    var a = new INPUT[2];
+    a[0].type = 1; a[0].u.ki.wVk = vk;
+    a[1].type = 1; a[1].u.ki.wVk = vk; a[1].u.ki.dwFlags = 2;
+    Enviar(a);
+  }
+  public static void Escribir(string t, int pausaMs) {
+    foreach (char c in t) {
+      if (c == '\r') continue;
+      if (c == '\n') { Tecla(0x0D); Thread.Sleep(pausaMs); continue; }
+      if (c == '\t') { Tecla(0x09); Thread.Sleep(pausaMs); continue; }
+      var a = new INPUT[2];
+      a[0].type = 1; a[0].u.ki.wScan = c; a[0].u.ki.dwFlags = 4;
+      a[1].type = 1; a[1].u.ki.wScan = c; a[1].u.ki.dwFlags = 4 | 2;
+      Enviar(a);
+      if (pausaMs > 0) Thread.Sleep(pausaMs);
+    }
+  }
+}
+"@
+
 function Teclear([string]$t) {
   Comprobar-Permisos (Objetivo)
   Activar (Objetivo)
-  Pegar-Texto $t
+  if ($t.Length -le 400) { [Teclado]::Escribir($t, 12); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
   return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
 }
 
 function Pegar-Texto([string]$t) {
   if ($t.Length -eq 0) { return }
-  [System.Windows.Forms.Clipboard]::SetText($t)
+  # El portapapeles puede estar ocupado por otro programa: se reintenta y, si no, se escribe tecla a tecla
+  $ok = $false
+  for ($i = 0; $i -lt 6 -and -not $ok; $i++) {
+    try { [System.Windows.Forms.Clipboard]::SetText($t); $ok = $true } catch { Start-Sleep -Milliseconds 150 }
+  }
+  if (-not $ok) { [Teclado]::Escribir($t, 8); Start-Sleep -Milliseconds 150; return }
   Start-Sleep -Milliseconds 80
   [System.Windows.Forms.SendKeys]::SendWait("^v")
   Start-Sleep -Milliseconds 250
@@ -445,7 +485,7 @@ function Escribir($ref, [string]$texto, [bool]$borrar) {
     [System.Windows.Forms.SendKeys]::SendWait("^a"); Start-Sleep -Milliseconds 80
     [System.Windows.Forms.SendKeys]::SendWait("{DEL}"); Start-Sleep -Milliseconds 80
   }
-  Pegar-Texto $texto
+  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 12); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
   $v = Valor-De $e
   $comp = if ($null -ne $v) { " Valor actual del campo: `"$v`"." } else { " Comprueba el resultado con leer_ventana." }
   return "Escrito en [$ref] «$($e.Current.Name)».$comp"
@@ -590,6 +630,22 @@ public static class Dif {
 # El cursor que parpadea no cuenta como cambio
 function Sin-Cambios($d) { return ($d.IsEmpty -or ($d.Width -le 6 -and $d.Height -le 40)) }
 
+# ¿La ventana es de un ESCRITORIO REMOTO / RemoteApp / Citrix? (el programa corre en el servidor y aquí solo llega la imagen)
+function Es-Remoto([IntPtr]$h) {
+  $pidV = 0; [W32]::GetWindowThreadProcessId($h, [ref]$pidV) | Out-Null
+  $p = try { (Get-Process -Id $pidV).ProcessName } catch { "" }
+  return ($p -match '^(mstsc|msrdc|msrdcw|wfica32|CDViewer|rdpinit|rdpshell|vmconnect|AnyDesk|TeamViewer)$')
+}
+# Una foto «en blanco» (todo del mismo color) no sirve: entonces se fotografía la pantalla de verdad
+function Foto-Vacia($bmp) {
+  $c0 = $bmp.GetPixel([int]($bmp.Width / 2), [int]($bmp.Height / 2)).ToArgb()
+  for ($i = 1; $i -le 40; $i++) {
+    $x = [int](($bmp.Width - 1) * (($i * 37) % 100) / 100); $y = [int](($bmp.Height - 1) * (($i * 53) % 100) / 100)
+    if ($bmp.GetPixel($x, $y).ToArgb() -ne $c0) { return $false }
+  }
+  return $true
+}
+
 function Capturar([IntPtr]$h) {
   $rc = New-Object W32+RECT
   [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
@@ -597,11 +653,21 @@ function Capturar([IntPtr]$h) {
   if ($w -lt 10 -or $al -lt 10) { throw "La ventana de trabajo no está visible." }
   $bmp = New-Object System.Drawing.Bitmap $w, $al
   $g = [System.Drawing.Graphics]::FromImage($bmp)
-  # PrintWindow fotografía la ventana aunque esté detrás de otras: no se le quita la pantalla al usuario
-  $hdc = $g.GetHdc(); $ok = [W32]::PrintWindow($h, $hdc, 2); $g.ReleaseHdc($hdc)
-  if (-not $ok) { $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size) }
+  $remoto = Es-Remoto $h
+  $ok = $false
+  if (-not $remoto) {
+    # PrintWindow fotografía la ventana aunque esté detrás de otras: no se le quita la pantalla al usuario
+    $hdc = $g.GetHdc(); $ok = [W32]::PrintWindow($h, $hdc, 2); $g.ReleaseHdc($hdc)
+    if ($ok -and (Foto-Vacia $bmp)) { $ok = $false }
+  }
+  if (-not $ok) {
+    # Escritorio remoto o foto vacía: se trae la ventana delante y se fotografía la pantalla tal cual se ve
+    Activar $h; Start-Sleep -Milliseconds 200
+    [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+    $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size)
+  }
   $g.Dispose()
-  return @{ bmp = $bmp; rc = $rc }
+  return @{ bmp = $bmp; rc = $rc; remoto = $remoto }
 }
 
 function Poner-Marcas([IntPtr]$h, $rc, $bmp, $zona) {
@@ -783,7 +849,8 @@ function Ver-Pantalla([bool]$silencioso) {
   $script:Captura = @{ h = $h; x = $rc.Left; y = $rc.Top; k = $k; w = $bmp.Width; al = $bmp.Height }
   $img = A-Jpeg $bmp; $bmp.Dispose()
   $mt = Texto-Marcas $res.lineas "Marcas de esta captura"
-  return @{ salida = "Captura de «$nombreV» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $mt; marcas = $mt; imagen = $img }
+  $notaRemoto = if ($cap.remoto) { " OJO: este programa va por ESCRITORIO REMOTO (corre en el servidor): por dentro no se ven sus botones, solo la imagen. Trabaja con las marcas naranjas (textos leídos), clic_posicion y el TECLADO (Tab, Enter, atajos): es lo más fiable." } else { "" }
+  return @{ salida = "Captura de «$nombreV» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $notaRemoto + $mt; marcas = $mt; imagen = $img }
 }
 
 # Modo "Enséñame": qué ventana y qué campo tiene el usuario delante (sin tocar nada)
