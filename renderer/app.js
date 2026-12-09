@@ -357,6 +357,9 @@ async function ejecutarHerramienta(nombre, a) {
 // ── BUCLE DEL AGENTE ────────────────────────────────────────────────────────
 let historial = [];
 let parado = false;
+// 🛑 Botón de pánico: corta también la espera al servidor (antes solo paraba entre pasos)
+let controlParo = null;
+function pararYa() { parado = true; try { controlParo?.abort(); } catch {} }
 let acciones = 0;
 let proximoAviso = 400; // solo un freno de seguridad muy alto: trabaja solo hasta terminar (se puede parar con «Parar»)
 let ultimoLoteSalida = new Set();
@@ -487,7 +490,9 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         historial.push({ role: "user", content: `(Mensaje nuevo del usuario MIENTRAS trabajas — tenlo en cuenta desde ya y sigue con la tarea sin pararte; si cambia lo que estabas haciendo, adáptate):\n${nuevos.join("\n")}` });
       }
       compactarHistorial();
+      controlParo = new AbortController();
       const r = await fetch(CFG.endpoint, {
+        signal: controlParo.signal,
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
         body: JSON.stringify({ input: historial, tarea, tareaId, grabacion, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
@@ -600,6 +605,10 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
     if (!parado) ultimoResultado = { estado: "duda", pregunta: `He llegado al máximo de ${CFG.maxPasos} pasos. ¿Sigo?` };
     if (!parado) pintarMensaje(`He llegado al máximo de ${CFG.maxPasos} pasos. Dime "sigue" si quieres que continúe.`, "agente");
   } catch (e) {
+    if (parado && (e?.name === "AbortError" || /abort/i.test(e?.message || ""))) {
+      ultimoResultado = { estado: "parado" }; pintarMensaje("Tarea parada.", "agente");
+      return;
+    }
     ultimoResultado = { estado: "error", texto: e.message };
     // Tarea cortada a medias (límite, pago, fallo del servidor): se apunta para seguir justo ahí
     if (e.pausa || /Failed to fetch|NetworkError/i.test(e.message)) { try { localStorage.setItem("youai_pendiente", JSON.stringify({ convId, cuando: Date.now(), tarea: String(convTitulo || "").slice(0, 80) })); } catch {} }
@@ -1237,7 +1246,7 @@ $("log").addEventListener("click", (e) => {
   $("entrada").dispatchEvent(new Event("input"));
   $("entrada").focus();
 });
-$("parar").onclick = () => { parado = true; };
+$("parar").onclick = () => pararYa();
 // 🔄 Actualización descargada: se instala sola en cuanto no hay ninguna tarea en marcha (avisa 30 s antes)
 api.alActualizacion?.((version) => {
   const intentar = () => {
@@ -1268,7 +1277,7 @@ $("sinPreguntar")?.addEventListener("click", () => {
   pintarSinPreguntar();
 });
 pintarSinPreguntar();
-api.alParar?.(() => { parado = true; });
+api.alParar?.(() => pararYa());
 $("enviar").onclick = () => {
   const t = $("entrada").value.trim();
   if (!t && !adjuntos.length) return;

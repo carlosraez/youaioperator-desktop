@@ -475,7 +475,7 @@ function mostrarBorde(si) {
     try { borde.setContentProtection(true); } catch {} // no sale en las capturas que mira la IA
     const html = `<html><body style="margin:0;background:transparent;overflow:hidden">
 <div style="position:fixed;inset:0;box-shadow:inset 0 0 60px 18px rgba(124,58,237,.55),inset 0 0 140px 40px rgba(59,130,246,.30);animation:p 2.4s ease-in-out infinite"></div>
-<div style="position:fixed;top:10px;left:50%;transform:translateX(-50%);background:#7c3aed;color:#fff;font:600 13px -apple-system,Segoe UI,sans-serif;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.3)">✦ YouAI está trabajando · pulsa «Parar» para recuperar el control</div>
+<div style="position:fixed;top:10px;left:50%;transform:translateX(-50%);background:#7c3aed;color:#fff;font:600 13px -apple-system,Segoe UI,sans-serif;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.3)">✦ YouAI está trabajando · pulsa Ctrl+Alt+P para pararlo</div>
 <style>@keyframes p{50%{opacity:.5}}</style></body></html>`;
     borde.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
     borde.once("ready-to-show", () => { if (borde && !borde.isDestroyed()) { borde.setBounds(b); borde.showInactive(); } });
@@ -488,7 +488,7 @@ function mostrarBorde(si) {
         bandeja.setToolTip("YouAI está trabajando");
         bandeja.setContextMenu(Menu.buildFromTemplate([
           { label: "✦ YouAI está trabajando…", enabled: false },
-          { label: "Parar", click: () => win?.webContents.send("operador:parar") },
+          { label: "Parar (Ctrl+Alt+P)", click: () => win?.webContents.send("operador:parar") },
           { label: "Mostrar YouAI", click: () => { win?.show(); win?.focus(); } },
         ]));
       }
@@ -502,7 +502,17 @@ function mostrarBorde(si) {
 let controlTotal = CFG.controlTotal !== false;
 // El borde nunca se queda colgado: si la app deja de confirmar que sigue trabajando (cuelgue, cierre), se quita solo
 let latidoBorde = 0;
-ipcMain.handle("trabajando", (_e, si) => { latidoBorde = Date.now(); mostrarBorde(!!si && controlTotal); return controlTotal; });
+// 🛑 Botón de pánico del teclado: Ctrl+Alt+P (o la tecla Pausa) para la tarea al instante, esté donde esté la ventana
+function atajoParar(si) {
+  try {
+    const { globalShortcut } = require("electron");
+    for (const k of ["CommandOrControl+Alt+P", "Pause"]) {
+      if (si && !globalShortcut.isRegistered(k)) globalShortcut.register(k, () => { win?.webContents.send("operador:parar"); win?.show(); });
+      if (!si && globalShortcut.isRegistered(k)) globalShortcut.unregister(k);
+    }
+  } catch {}
+}
+ipcMain.handle("trabajando", (_e, si) => { latidoBorde = Date.now(); atajoParar(!!si); mostrarBorde(!!si && controlTotal); return controlTotal; });
 ipcMain.handle("trabajando:latido", () => { latidoBorde = Date.now(); return true; });
 setInterval(() => { if (borde && Date.now() - latidoBorde > 90000) mostrarBorde(false); }, 15000);
 app.on("before-quit", () => { try { mostrarBorde(false); } catch {} });
