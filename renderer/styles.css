@@ -533,3 +533,6 @@ button.icono{position:relative}
 .mas-menu button span { display: flex; flex-direction: column; }
 .mas-menu button small { opacity: .6; font-size: 11px; }
 #sinPreguntar.activo { background: rgba(124,58,237,.18); }
+
+/* Versión de la app, discreta abajo a la derecha */
+.version-app { position: fixed; right: 10px; bottom: 4px; font-size: 10px; opacity: .45; pointer-events: none; z-index: 5; }

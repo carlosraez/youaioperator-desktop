@@ -512,7 +512,13 @@ function atajoParar(si) {
     }
   } catch {}
 }
-ipcMain.handle("trabajando", (_e, si) => { latidoBorde = Date.now(); atajoParar(!!si); mostrarBorde(!!si && controlTotal); return controlTotal; });
+let ocupadoOperador = false; // ¿hay una tarea en marcha? (para no actualizar a mitad de trabajo)
+ipcMain.handle("trabajando", (_e, si) => {
+  latidoBorde = Date.now(); atajoParar(!!si); mostrarBorde(!!si && controlTotal);
+  ocupadoOperador = !!si;
+  if (!si) setTimeout(() => instalarSiLibre(), 5000); // acaba de terminar: si hay versión nueva, se instala ya
+  return controlTotal;
+});
 ipcMain.handle("trabajando:latido", () => { latidoBorde = Date.now(); return true; });
 setInterval(() => { if (borde && Date.now() - latidoBorde > 90000) mostrarBorde(false); }, 15000);
 app.on("before-quit", () => { try { mostrarBorde(false); } catch {} });
@@ -565,6 +571,14 @@ ipcMain.handle("abrir:accesibilidad", () => {
 // 🔄 SE ACTUALIZA SOLO: busca versión nueva al abrir y cada 4 h, la descarga en segundo plano y se instala
 // en cuanto no está trabajando (lo aprendido y la cuenta se conservan). En Mac (sin firma) avisa con el enlace.
 let actualizacionLista = null;
+let instalarYa = null;
+// Instala la versión ya descargada si el operador no está con una tarea (si lo está, espera a que acabe)
+function instalarSiLibre() {
+  if (!actualizacionLista || !instalarYa) return;
+  if (ocupadoOperador && Date.now() - latidoBorde < 120000) return;
+  console.log("🔄 Instalando la versión", actualizacionLista);
+  instalarYa();
+}
 function actualizaciones() {
   if (!app.isPackaged) return;
   let autoUpdater;
@@ -573,11 +587,18 @@ function actualizaciones() {
   autoUpdater.autoDownload = enWindows;
   autoUpdater.autoInstallOnAppQuit = enWindows;
   autoUpdater.on("update-available", (i) => { if (!enWindows) win?.webContents.send("actualizacion:mac", i?.version || ""); });
-  autoUpdater.on("update-downloaded", (i) => { actualizacionLista = i?.version || "nueva"; win?.webContents.send("actualizacion:lista", actualizacionLista); });
+  autoUpdater.on("update-downloaded", (i) => {
+    actualizacionLista = i?.version || "nueva";
+    win?.webContents.send("actualizacion:lista", actualizacionLista);
+    // 🔄 Se instala SOLA en cuanto no está trabajando (sin desinstalar ni cerrar a mano). Se vuelve a abrir sola.
+    setTimeout(() => instalarSiLibre(), 15000);
+  });
+  instalarYa = () => { try { mostrarBorde(false); } catch {} autoUpdater.quitAndInstall(true, true); };
   autoUpdater.on("error", (e) => console.warn("🔄 actualización:", String(e?.message || e).slice(0, 200)));
   const buscar = () => autoUpdater.checkForUpdates().catch(() => {});
   setTimeout(buscar, 20000);
-  setInterval(buscar, 4 * 3600 * 1000);
+  setInterval(buscar, 3600 * 1000);
+  setInterval(() => instalarSiLibre(), 60 * 1000);
   ipcMain.handle("actualizacion:instalar", () => { if (actualizacionLista) { try { mostrarBorde(false); } catch {} autoUpdater.quitAndInstall(true, true); } return !!actualizacionLista; });
 }
 app.whenReady().then(() => actualizaciones());

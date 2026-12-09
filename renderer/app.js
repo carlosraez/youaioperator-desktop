@@ -1306,6 +1306,9 @@ $("encima").onchange = () => api.encima($("encima").checked);
 
 (async () => {
   CFG = await api.config();
+  const pintarVersion = (nueva) => { const v = $("versionApp"); if (v) v.textContent = `YouAI Operator v${CFG.version || "?"}` + (nueva ? ` · actualizando a v${nueva}…` : ""); };
+  pintarVersion();
+  api.alActualizacion?.((v) => pintarVersion(v));
   ponerBienvenida();
   await mostrarVista();
   if (CFG.plataforma === "darwin") {
