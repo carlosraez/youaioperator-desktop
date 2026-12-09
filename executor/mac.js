@@ -409,6 +409,24 @@ class EjecutorMac {
         } catch {}
         return { salida: "", ...r };
       }
+      case "ampliar_zona": {
+        // 🔍 Lupa: la zona de la última captura, fotografiada a resolución real (Retina)
+        const c = this.captura;
+        if (!c) throw new Error("Primero mira la ventana con ver_pantalla: la zona se indica en píxeles de esa captura.");
+        const x1 = Math.max(0, Math.min(Number(a.x1), Number(a.x2))), x2 = Math.min(c.w, Math.max(Number(a.x1), Number(a.x2)));
+        const y1 = Math.max(0, Math.min(Number(a.y1), Number(a.y2))), y2 = Math.min(c.h, Math.max(Number(a.y1), Number(a.y2)));
+        if (!(x2 - x1 >= 8 && y2 - y1 >= 8)) throw new Error(`Zona demasiado pequeña o fuera de la ventana: pasa x1, y1 (arriba a la izquierda) y x2, y2 (abajo a la derecha) en píxeles de la última captura (${c.w}×${c.h}).`);
+        const sx = c.tw / c.w, sy = c.th / c.h;
+        const R = `${Math.round(c.x + x1 * sx)},${Math.round(c.y + y1 * sy)},${Math.max(1, Math.round((x2 - x1) * sx))},${Math.max(1, Math.round((y2 - y1) * sy))}`;
+        const fichero = require("path").join(require("os").tmpdir(), `droprag-lupa-${Date.now()}.jpg`);
+        const ejecutar = (cmd, args) => new Promise((ok, ko) => execFile(cmd, args, { timeout: 20000 }, (err) => (err ? ko(err) : ok())));
+        await ejecutar("screencapture", ["-x", "-t", "jpg", "-R", R, fichero]);
+        await ejecutar("sips", ["-Z", "1600", fichero]).catch(() => {});
+        const fs = require("fs");
+        const imagen = "data:image/jpeg;base64," + fs.readFileSync(fichero).toString("base64");
+        fs.unlink(fichero, () => {});
+        return { salida: `🔍 Zona (${Math.round(x1)}, ${Math.round(y1)})–(${Math.round(x2)}, ${Math.round(y2)}) de la última captura, ampliada a resolución real (imagen adjunta). Para hacer clic usa coordenadas de la captura completa (ver_pantalla), no de esta ampliación.`, imagen };
+      }
       case "ver_pantalla": {
         const pid = await this.asegurarObjetivo();
         let estado = "granted";

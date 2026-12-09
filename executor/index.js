@@ -146,6 +146,7 @@ const DESCRIPCION = {
   pulsar_tecla: (a) => `Pulsando ${a.tecla}`,
   desplazar: (a) => `Desplazando hacia ${a.direccion}`,
   ver_pantalla: () => "Mirando la pantalla",
+  ampliar_zona: () => "Mirando de cerca con la lupa",
   clic_relativo: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || "un botón de la ventana", 50)}»`,
   clic_posicion: (a) => `${a.doble ? "Doble clic" : "Clic"} en «${corto(a.elemento || ultima.marcas.get(Number(a.marca))?.texto || (a.marca ? `M${a.marca}` : `(${a.x}, ${a.y})`), 50)}»`,
   teclear: (a) => `Escribiendo en «${corto(a.campo || "el campo activo", 40)}»`,

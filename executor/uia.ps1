@@ -917,6 +917,67 @@ function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
   return @{ salida = "Captura de «$nombreV» adjunta a continuación ($($script:Captura.w)×$($script:Captura.al) px, cuadrícula cada 100 px)." + $notaRemoto + $mt; marcas = $mt; imagen = $img }
 }
 
+# 🔍 Lupa: amplía una zona de la última captura a resolución real (letra pequeña: listados, asientos, importes)
+# y lee sus textos fila a fila. No cambia la captura de referencia: los clics siguen con sus marcas y coordenadas.
+function Ampliar-Zona($x1, $y1, $x2, $y2) {
+  $c = $script:Captura
+  if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: la zona se indica en píxeles de esa captura." }
+  $h = Objetivo
+  if ($c.h -ne $h) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla." }
+  Comprobar-Permisos $h
+  $k = [double]$c.k
+  $ax = [Math]::Min([double]$x1, [double]$x2); $bx = [Math]::Max([double]$x1, [double]$x2)
+  $ay = [Math]::Min([double]$y1, [double]$y2); $by = [Math]::Max([double]$y1, [double]$y2)
+  $cap = Capturar $h
+  $bmp = $cap.bmp
+  $anchoV = $bmp.Width; $altoV = $bmp.Height
+  $zx = [int][Math]::Max(0, [Math]::Floor($ax / $k)); $zy = [int][Math]::Max(0, [Math]::Floor($ay / $k))
+  $zr = [int][Math]::Min($anchoV, [Math]::Ceiling($bx / $k)); $zb = [int][Math]::Min($altoV, [Math]::Ceiling($by / $k))
+  if (($zr - $zx) -lt 8 -or ($zb - $zy) -lt 8) { $bmp.Dispose(); throw "Zona demasiado pequeña o fuera de la ventana: pasa x1, y1 (arriba a la izquierda) y x2, y2 (abajo a la derecha) en píxeles de la última captura ($($c.w)×$($c.al))." }
+  $zona = [System.Drawing.Rectangle]::FromLTRB($zx, $zy, $zr, $zb)
+  $recorte = $bmp.Clone([System.Drawing.Rectangle]$zona, $bmp.PixelFormat)
+  $bmp.Dispose()
+  # Textos leídos a resolución real (más fiable que en la captura reducida)
+  $textos = @()
+  try { $textos = @(Leer-Texto-Imagen $recorte) } catch {}
+  # Se agranda hasta x3 (sin pasar de 1600 px) para que la letra pequeña se vea nítida
+  $f = [Math]::Min(3.0, 1600.0 / [Math]::Max($recorte.Width, $recorte.Height))
+  $img = $recorte
+  if ([Math]::Abs($f - 1.0) -gt 0.05) {
+    $img = New-Object System.Drawing.Bitmap ([int]($recorte.Width * $f)), ([int]($recorte.Height * $f))
+    $g = [System.Drawing.Graphics]::FromImage($img)
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($recorte, 0, 0, $img.Width, $img.Height); $g.Dispose(); $recorte.Dispose()
+  }
+  # Las marcas de la captura que caen en la zona, con su mismo número (para hacer clic con ellas)
+  $lista = New-Object System.Collections.Generic.List[object]
+  foreach ($m in $script:Marcas.Values) {
+    $cx = $m.x + $m.w / 2; $cy = $m.y + $m.h / 2
+    if ($cx -ge $zona.X -and $cx -le $zona.Right -and $cy -ge $zona.Y -and $cy -le $zona.Bottom) { $lista.Add($m) }
+  }
+  Dibujar-Marcas $img $f $lista $zona.X $zona.Y
+  $jpeg = A-Jpeg $img; $img.Dispose()
+  # Textos agrupados por filas, de arriba abajo y de izquierda a derecha
+  $filas = New-Object System.Collections.Generic.List[object]
+  foreach ($t in ($textos | Sort-Object { $_.y + $_.h / 2 }, { $_.x })) {
+    $ty = $t.y + $t.h / 2
+    $fila = $null
+    foreach ($fl in $filas) { if ([Math]::Abs($fl.cy - $ty) -le [Math]::Max(4, $t.h * 0.6)) { $fila = $fl; break } }
+    if (-not $fila) { $fila = @{ cy = $ty; items = New-Object System.Collections.Generic.List[object] }; $filas.Add($fila) }
+    $fila.items.Add($t)
+  }
+  $lineas = @(foreach ($fl in ($filas | Sort-Object { $_.cy })) { (@($fl.items | Sort-Object { $_.x }) | ForEach-Object { $_.texto }) -join "  |  " })
+  $txt = ($lineas -join "`n")
+  if ($txt.Length -gt 6000) { $txt = $txt.Substring(0, 6000) + "`n[…]" }
+  $marcasZona = @($lista | Sort-Object { $_.n } | ForEach-Object { "M$($_.n) «$($_.texto)»" }) -join ", "
+  if ($marcasZona.Length -gt 2500) { $marcasZona = $marcasZona.Substring(0, 2500) + "…" }
+  $r = $k / $f
+  $salida = "🔍 Zona ($([int]($zona.X * $k)), $([int]($zona.Y * $k)))–($([int]($zona.Right * $k)), $([int]($zona.Bottom * $k))) de la última captura, ampliada a resolución real (imagen adjunta). Para hacer clic usa las MARCAS (mismo número que en la captura) o coordenadas de la captura completa: un punto (xa, ya) de esta ampliación es x = $([int]($zona.X * $k)) + xa × $([Math]::Round($r, 3)), y = $([int]($zona.Y * $k)) + ya × $([Math]::Round($r, 3))."
+  if ($txt) { $salida += "`nTextos leídos en la zona, fila a fila (columnas separadas por |):`n" + $txt }
+  if ($marcasZona) { $salida += "`nMarcas en la zona: " + $marcasZona }
+  return @{ salida = $salida; imagen = $jpeg }
+}
+
 # Clic en una posición RELATIVA de la ventana de trabajo (0..1), grabada al enseñar: iconos y botones sin nombre
 function Clic-Relativo($fx, $fy, [bool]$doble) {
   $h = Objetivo
@@ -1002,6 +1063,7 @@ while ($true) {
       'info_punto'      { $res = Info-Punto $a.x $a.y }
       'clic_relativo'   { $res = @{ salida = (Clic-Relativo $a.fx $a.fy ([bool]$a.doble)) } }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
+      'ampliar_zona'    { $res = Ampliar-Zona $a.x1 $a.y1 $a.x2 $a.y2 }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
       'muestra'         { $res = Muestra ([bool]$a.imagen) }
       default { throw "Acción desconocida: $($o.accion)" }
