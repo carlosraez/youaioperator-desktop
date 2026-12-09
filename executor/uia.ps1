@@ -705,6 +705,41 @@ function Foto-Vacia($bmp) {
   return $true
 }
 
+# ¿Hay un menú desplegable, lista o aviso del mismo programa abierto encima de su ventana?
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Emergentes {
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
+  delegate bool Cb(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Cb f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static bool Hay(IntPtr ventana) {
+    uint pidV; GetWindowThreadProcessId(ventana, out pidV);
+    R rv; if (!GetWindowRect(ventana, out rv)) return false;
+    bool hay = false;
+    EnumWindows((h, l) => {
+      if (h == ventana || !IsWindowVisible(h)) return true;
+      var c = new StringBuilder(64); GetClassName(h, c, 64);
+      string clase = c.ToString();
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      bool menu = clase == "#32768";
+      if (!menu && pid != pidV) return true;
+      R r; if (!GetWindowRect(h, out r)) return true;
+      if (r.Ri - r.L < 4 || r.B - r.T < 4) return true;
+      // Que caiga (al menos en parte) sobre la ventana de trabajo y no sea otra ventana grande del programa
+      bool cruza = r.L < rv.Ri && r.Ri > rv.L && r.T < rv.B && r.B > rv.T;
+      bool pequena = (long)(r.Ri - r.L) * (r.B - r.T) < (long)(rv.Ri - rv.L) * (rv.B - rv.T) * 0.9;
+      if (cruza && (menu || pequena)) { hay = true; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return hay;
+  }
+}
+"@
+
 function Capturar([IntPtr]$h) {
   $rc = New-Object W32+RECT
   [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
@@ -714,7 +749,13 @@ function Capturar([IntPtr]$h) {
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $remoto = Es-Remoto $h
   $ok = $false
-  if (-not $remoto) {
+  # 📋 Menús desplegables, listas y avisos del programa son ventanas APARTE: PrintWindow no los ve
+  # (parecía que «el clic no hacía nada»). Si hay alguno abierto encima, se fotografía la pantalla tal cual.
+  $emergente = $false
+  try { $emergente = [Emergentes]::Hay($h) } catch {}
+  if ($emergente) {
+    $g.CopyFromScreen($rc.Left, $rc.Top, 0, 0, $bmp.Size); $ok = $true
+  } elseif (-not $remoto) {
     # PrintWindow fotografía la ventana aunque esté detrás de otras: no se le quita la pantalla al usuario
     $hdc = $g.GetHdc(); $ok = [W32]::PrintWindow($h, $hdc, 2); $g.ReleaseHdc($hdc)
     if ($ok -and (Foto-Vacia $bmp)) { $ok = $false }
