@@ -4,6 +4,7 @@
 // Cada archivo se sube una sola vez (y la nube además descarta el mismo archivo o la misma factura repetida).
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const { rutaDeRed } = require("./executor/archivos");
 
 const API = "https://europe-west3-droprag-4cb81.cloudfunctions.net/conta";
@@ -64,6 +65,30 @@ function iniciar({ tokenApp, userData, log = console }) {
           if (res && (res.ok || [400, 413].includes(res.status))) { enviados[k] = Date.now(); guardar(); subidos++; }
         }
         if (subidos) log.log?.(`📂 contabilidad: ${subidos} documento(s) nuevos de ${raiz} subidos a ${c.gestoria}`);
+        // 🏢 Listados de empresas (Contabilidad) y autónomos (Fiscal) que el operador exporta cada semana a
+        // Escritorio\YouAI listados: se suben y la nube da de alta las nuevas. Luego se mueven a «enviados».
+        try {
+          const dirL = path.join(os.homedir(), "Desktop", "YouAI listados");
+          if (fs.existsSync(dirL)) {
+            for (const n of fs.readdirSync(dirL).filter((x) => /\.(pdf|csv|txt)$/i.test(x))) {
+              const tk = await tokenApp();
+              const r = await fetch(`${API}/empresas-listado`, { method: "POST", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" },
+                body: JSON.stringify({ gestoria: c.gestoria, nombre: n, programa: /fiscal|aut[oó]nom/i.test(n) ? "fiscal" : "contabilidad", base64: fs.readFileSync(path.join(dirL, n)).toString("base64") }) });
+              if (r.ok) {
+                const enviados = path.join(dirL, "enviados");
+                fs.mkdirSync(enviados, { recursive: true });
+                fs.renameSync(path.join(dirL, n), path.join(enviados, `${new Date().toISOString().slice(0, 10)} ${n}`));
+                const d = await r.json();
+                log.log?.(`🏢 contabilidad: listado ${d.programa}: ${d.filas} filas, ${d.nuevas?.length || 0} nuevas`);
+              }
+            }
+          }
+        } catch (e) { log.warn?.("🏢 contabilidad:", e.message); }
+        // 🤖 Aplifisa automático. Carpeta Documentos\YouAI Aplifisa (el operador trabaja ahí con sus tareas programadas):
+        //  · exportar.txt → empresas con facturas nuevas: el operador exporta su XML de Aplifisa a «exportaciones»
+        //  · exportaciones\*.xml → se suben (la nube aprende qué ya está metido y prepara el fichero) → «exportaciones\enviados»
+        //  · importar\*.xml → ficheros listos: el operador los importa y los mueve a «importar\hechos» o «importar\error»
+        try { await aplifisa(c.gestoria); } catch (e) { log.warn?.("🤖 aplifisa:", e.message); }
         // 📦 Lo que llegó por correo, Drive o WhatsApp: se guarda el original en «Facturas pendientes de contabilizar\<empresa>»
         try {
           const tk = await tokenApp();
@@ -84,6 +109,46 @@ function iniciar({ tokenApp, userData, log = console }) {
       }
     } catch (e) { log.warn?.("📂 contabilidad:", e.message); }
     finally { ocupado = false; }
+  }
+
+  async function aplifisa(gestoria) {
+    const base = path.join(os.homedir(), "Documents", "YouAI Aplifisa");
+    const dExp = path.join(base, "exportaciones"), dImp = path.join(base, "importar");
+    for (const d of [dExp, path.join(dExp, "enviados"), dImp, path.join(dImp, "hechos"), path.join(dImp, "error")]) fs.mkdirSync(d, { recursive: true });
+    const tk = await tokenApp();
+    const H = { Authorization: "Bearer " + tk, "Content-Type": "application/json" };
+    const q = `gestoria=${encodeURIComponent(gestoria)}`;
+    // 1) Subir las exportaciones que haya dejado el operador. Nombre: «<código> - <nombre> - <contabilidad|fiscal>.xml»
+    for (const n of fs.readdirSync(dExp).filter((x) => /\.xml$/i.test(x))) {
+      const [codigo, , prog] = n.replace(/\.xml$/i, "").split(" - ");
+      const r = await fetch(`${API}/calibrar`, { method: "POST", headers: H, body: JSON.stringify({ gestoria, codigo, programa: prog || "contabilidad", auto: true, base64: fs.readFileSync(path.join(dExp, n)).toString("base64") }) }).catch(() => null);
+      const d = r ? await r.json().catch(() => ({})) : {};
+      if (r && r.ok) { fs.renameSync(path.join(dExp, n), path.join(dExp, "enviados", `${new Date().toISOString().slice(0, 10)} ${n}`)); log.log?.(`🤖 aplifisa: exportación ${n} leída · ${d.yaMarcadas || 0} ya estaban · fichero: ${d.auto?.asientos ?? "-"}`); }
+      else if (r && r.status === 404) { fs.renameSync(path.join(dExp, n), path.join(dExp, "enviados", `NO ENCONTRADA ${n}`)); log.warn?.("🤖 aplifisa:", d.error); }
+    }
+    // 2) Resultados del operador: importar\hechos y importar\error (el id va al final del nombre: «… - <id>.xml»)
+    for (const [dir, ok] of [[path.join(dImp, "hechos"), true], [path.join(dImp, "error"), false]]) {
+      for (const n of fs.readdirSync(dir).filter((x) => /\.xml$/i.test(x))) {
+        const id = n.replace(/\.xml$/i, "").split(" - ").pop();
+        let mensaje = ""; try { mensaje = fs.readFileSync(path.join(dir, n.replace(/\.xml$/i, ".txt")), "utf8"); } catch {}
+        const r = await fetch(`${API}/minipc/aplifisa/resultado`, { method: "POST", headers: H, body: JSON.stringify({ gestoria, id, ok, mensaje, nombre: n }) }).catch(() => null);
+        if (r && r.ok) { const env = path.join(dir, "enviados"); fs.mkdirSync(env, { recursive: true }); fs.renameSync(path.join(dir, n), path.join(env, n)); }
+      }
+    }
+    // 3) Qué exportar y qué importar ahora
+    const r = await fetch(`${API}/minipc/aplifisa?${q}`, { headers: H }).catch(() => null);
+    if (!r || !r.ok) return;
+    const { activo, exportar = [], importar = [] } = await r.json();
+    if (!activo) return;
+    fs.writeFileSync(path.join(base, "exportar.txt"), exportar.map((e) => `${e.codigo} - ${limpio(e.nombre)} - ${e.programa}`).join("\r\n") + (exportar.length ? "\r\n" : ""));
+    const yaEstan = new Set([...fs.readdirSync(dImp), ...fs.readdirSync(path.join(dImp, "hechos")), ...fs.readdirSync(path.join(dImp, "error"))].map((x) => x.replace(/\.xml$/i, "").split(" - ").pop()));
+    for (const i of importar) {
+      if (yaEstan.has(i.id)) continue;
+      const f = await fetch(`${API}/minipc/aplifisa/fichero?${q}&id=${encodeURIComponent(i.id)}`, { headers: H });
+      if (!f.ok) continue;
+      fs.writeFileSync(path.join(dImp, `${i.codigo} - ${limpio(i.nombre)} - ${i.programa} - ${i.id}.xml`), Buffer.from(await f.arrayBuffer()));
+      log.log?.(`🤖 aplifisa: fichero listo para importar (${i.nombre}, ${i.asientos})`);
+    }
   }
 
   setTimeout(vuelta, 60 * 1000);
