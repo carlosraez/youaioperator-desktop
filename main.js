@@ -602,6 +602,8 @@ function actualizaciones() {
   ipcMain.handle("actualizacion:instalar", () => { if (actualizacionLista) { try { mostrarBorde(false); } catch {} autoUpdater.quitAndInstall(true, true); } return !!actualizacionLista; });
 }
 app.whenReady().then(() => actualizaciones());
+// 📂 YouAI Contabilidad: si este ordenador es el mini PC de una gestoría, sube solo los documentos nuevos de su carpeta
+app.whenReady().then(() => { try { require("./contabilidad").iniciar({ tokenApp, userData: app.getPath("userData") }); } catch (e) { console.warn("📂 contabilidad:", e.message); } });
 
 app.whenReady().then(() => { if (process.platform === "darwin" && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, "build", "icon.png")); } catch {} } });
 app.whenReady().then(() => {
