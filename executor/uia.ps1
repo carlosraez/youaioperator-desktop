@@ -872,6 +872,33 @@ function Texto-Marcas($lineas, [string]$cabecera) {
   return "`n$cabecera (número en la imagen; azul = elemento del programa, naranja = texto leído). Para pulsar, usa marca=N; un campo vacío suele estar justo a la derecha o debajo de su etiqueta:`n" + $t
 }
 
+# 🖥️ Modo uso de ordenador (como Claude): se ve la PANTALLA entera donde está el programa, con sus
+# menús, desplegables, avisos y diálogos, no solo la foto de su ventana. Las coordenadas son las de esa pantalla.
+function Ver-Pantalla-Completa([IntPtr]$h) {
+  $emergente = $false
+  try { $emergente = [Emergentes]::Hay($h) } catch {}
+  # Si hay un menú abierto no se toca nada (traer la ventana delante lo cerraría)
+  if (-not $emergente) { try { Activar $h; Start-Sleep -Milliseconds 250 } catch {} }
+  $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $bmp = New-Object System.Drawing.Bitmap $mon.Width, $mon.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($mon.Left, $mon.Top, 0, 0, $bmp.Size)
+  $g.Dispose()
+  $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($mon.Width, $mon.Height))
+  if ($k -lt 1.0) {
+    $peq = New-Object System.Drawing.Bitmap ([int]($mon.Width * $k)), ([int]($mon.Height * $k))
+    $g2 = [System.Drawing.Graphics]::FromImage($peq)
+    $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
+    $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
+  }
+  $script:Captura = @{ h = $h; x = $mon.Left; y = $mon.Top; k = $k; w = $bmp.Width; al = $bmp.Height; pantalla = $true }
+  $script:Marcas = @{}
+  $nombreV = Nombre-Ventana $h
+  $img = A-Jpeg $bmp; $bmp.Dispose()
+  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
+}
+
 # Ver como una persona: espera a que la pantalla se quede quieta, recuerda la anterior
 # y, tras una acción, solo enseña a la IA lo que ha CAMBIADO (o nada si sigue igual).
 function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
@@ -962,22 +989,27 @@ function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
 # y lee sus textos fila a fila. No cambia la captura de referencia: los clics siguen con sus marcas y coordenadas.
 function Ampliar-Zona($x1, $y1, $x2, $y2) {
   $c = $script:Captura
-  if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: la zona se indica en píxeles de esa captura." }
+  if ($null -eq $c) { throw "Primero mira la pantalla: la zona se indica en píxeles de la última captura." }
   $h = Objetivo
-  if ($c.h -ne $h) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla." }
+  if ($c.h -ne $h) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a mirar la pantalla." }
   Comprobar-Permisos $h
   $k = [double]$c.k
-  $ax = [Math]::Min([double]$x1, [double]$x2); $bx = [Math]::Max([double]$x1, [double]$x2)
-  $ay = [Math]::Min([double]$y1, [double]$y2); $by = [Math]::Max([double]$y1, [double]$y2)
-  $cap = Capturar $h
-  $bmp = $cap.bmp
-  $anchoV = $bmp.Width; $altoV = $bmp.Height
-  $zx = [int][Math]::Max(0, [Math]::Floor($ax / $k)); $zy = [int][Math]::Max(0, [Math]::Floor($ay / $k))
-  $zr = [int][Math]::Min($anchoV, [Math]::Ceiling($bx / $k)); $zb = [int][Math]::Min($altoV, [Math]::Ceiling($by / $k))
-  if (($zr - $zx) -lt 8 -or ($zb - $zy) -lt 8) { $bmp.Dispose(); throw "Zona demasiado pequeña o fuera de la ventana: pasa x1, y1 (arriba a la izquierda) y x2, y2 (abajo a la derecha) en píxeles de la última captura ($($c.w)×$($c.al))." }
-  $zona = [System.Drawing.Rectangle]::FromLTRB($zx, $zy, $zr, $zb)
-  $recorte = $bmp.Clone([System.Drawing.Rectangle]$zona, $bmp.PixelFormat)
-  $bmp.Dispose()
+  $ax = [Math]::Max(0.0, [Math]::Min([double]$x1, [double]$x2)); $bx = [Math]::Min([double]$c.w, [Math]::Max([double]$x1, [double]$x2))
+  $ay = [Math]::Max(0.0, [Math]::Min([double]$y1, [double]$y2)); $by = [Math]::Min([double]$c.al, [Math]::Max([double]$y1, [double]$y2))
+  if (($bx - $ax) -lt 6 -or ($by - $ay) -lt 6) { throw "Zona demasiado pequeña o fuera de la imagen: pasa x1, y1 (arriba a la izquierda) y x2, y2 (abajo a la derecha) en píxeles de la última captura ($($c.w)×$($c.al))." }
+  # Zona en coordenadas de PANTALLA, fotografiada tal cual se ve (con menús y avisos)
+  $sx = [int]($c.x + $ax / $k); $sy = [int]($c.y + $ay / $k)
+  $sw = [int][Math]::Max(8, ($bx - $ax) / $k); $sh = [int][Math]::Max(8, ($by - $ay) / $k)
+  if (-not $c.pantalla) {
+    # Foto de ventana: si la ventana está tapada, se trae delante (salvo que haya un menú abierto)
+    $emergente = $false
+    try { $emergente = [Emergentes]::Hay($h) } catch {}
+    if (-not $emergente -and [W32]::GetForegroundWindow() -ne $h) { try { Activar $h; Start-Sleep -Milliseconds 200 } catch {} }
+  }
+  $recorte = New-Object System.Drawing.Bitmap $sw, $sh
+  $g0 = [System.Drawing.Graphics]::FromImage($recorte)
+  $g0.CopyFromScreen($sx, $sy, 0, 0, $recorte.Size)
+  $g0.Dispose()
   # Textos leídos a resolución real (más fiable que en la captura reducida)
   $textos = @()
   try { $textos = @(Leer-Texto-Imagen $recorte) } catch {}
@@ -992,11 +1024,15 @@ function Ampliar-Zona($x1, $y1, $x2, $y2) {
   }
   # Las marcas de la captura que caen en la zona, con su mismo número (para hacer clic con ellas)
   $lista = New-Object System.Collections.Generic.List[object]
-  foreach ($m in $script:Marcas.Values) {
-    $cx = $m.x + $m.w / 2; $cy = $m.y + $m.h / 2
-    if ($cx -ge $zona.X -and $cx -le $zona.Right -and $cy -ge $zona.Y -and $cy -le $zona.Bottom) { $lista.Add($m) }
+  if ($script:Marcas) {
+    foreach ($m in $script:Marcas.Values) {
+      if ($null -eq $m.sx) { continue }
+      if ($m.sx -ge $sx -and $m.sx -le ($sx + $sw) -and $m.sy -ge $sy -and $m.sy -le ($sy + $sh)) {
+        $lista.Add(@{ x = $m.sx - $m.w / 2; y = $m.sy - $m.h / 2; w = $m.w; h = $m.h; n = $m.n; ui = $m.ui; texto = $m.texto })
+      }
+    }
   }
-  Dibujar-Marcas $img $f $lista $zona.X $zona.Y
+  Dibujar-Marcas $img $f $lista $sx $sy
   $jpeg = A-Jpeg $img; $img.Dispose()
   # Textos agrupados por filas, de arriba abajo y de izquierda a derecha
   $filas = New-Object System.Collections.Generic.List[object]
@@ -1012,8 +1048,9 @@ function Ampliar-Zona($x1, $y1, $x2, $y2) {
   if ($txt.Length -gt 6000) { $txt = $txt.Substring(0, 6000) + "`n[…]" }
   $marcasZona = @($lista | Sort-Object { $_.n } | ForEach-Object { "M$($_.n) «$($_.texto)»" }) -join ", "
   if ($marcasZona.Length -gt 2500) { $marcasZona = $marcasZona.Substring(0, 2500) + "…" }
-  $r = $k / $f
-  $salida = "🔍 Zona ($([int]($zona.X * $k)), $([int]($zona.Y * $k)))–($([int]($zona.Right * $k)), $([int]($zona.Bottom * $k))) de la última captura, ampliada a resolución real (imagen adjunta). Para hacer clic usa las MARCAS (mismo número que en la captura) o coordenadas de la captura completa: un punto (xa, ya) de esta ampliación es x = $([int]($zona.X * $k)) + xa × $([Math]::Round($r, 3)), y = $([int]($zona.Y * $k)) + ya × $([Math]::Round($r, 3))."
+  $r = 1.0 / $f * 1.0
+  $ex = [int]$ax; $ey = [int]$ay; $esc = [Math]::Round(($bx - $ax) / [double]$img.Width, 3)
+  $salida = "🔍 Zona ($ex, $ey)–($([int]$bx), $([int]$by)) de la última captura, ampliada a resolución real (imagen adjunta). Para hacer clic usa coordenadas de la captura completa (o las MARCAS, mismo número): un punto (xa, ya) de esta ampliación es x = $ex + xa × $esc, y = $ey + ya × $esc."
   if ($txt) { $salida += "`nTextos leídos en la zona, fila a fila (columnas separadas por |):`n" + $txt }
   if ($marcasZona) { $salida += "`nMarcas en la zona: " + $marcasZona }
   return @{ salida = $salida; imagen = $jpeg }
@@ -1100,7 +1137,7 @@ while ($true) {
       'pulsar_tecla'    { $res = @{ salida = (Pulsar-Tecla ([string]$a.tecla)) } }
       'desplazar'       { $res = @{ salida = (Desplazar ([string]$a.direccion) $a.ref) } }
       'ventana_trabajo' { $res = @{ salida = (Nombre-Ventana (Objetivo)) } }
-      'ver_pantalla'    { $res = Ver-Pantalla ([bool]$a.silencioso) ([bool]$a.limpia) }
+      'ver_pantalla'    { if ([bool]$a.limpia) { $h0 = Objetivo; Comprobar-Permisos $h0; if ([W32]::IsIconic($h0)) { [W32]::ShowWindow($h0, 9) | Out-Null; Start-Sleep -Milliseconds 300 }; $res = Ver-Pantalla-Completa $h0 } else { $res = Ver-Pantalla ([bool]$a.silencioso) ([bool]$a.limpia) } }
       'info_punto'      { $res = Info-Punto $a.x $a.y }
       'clic_relativo'   { $res = @{ salida = (Clic-Relativo $a.fx $a.fy ([bool]$a.doble)) } }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
