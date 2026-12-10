@@ -464,6 +464,8 @@ public static class Teclado {
   [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
   [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
+  [DllImport("user32.dll")] static extern short VkKeyScan(char c);
+  static INPUT K(ushort vk, uint fl) { var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.dwFlags = fl; return i; }
   static void Enviar(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
   public static void Combo(ushort mod, ushort vk) {
     var a = new INPUT[4];
@@ -484,10 +486,22 @@ public static class Teclado {
       if (c == '\r') continue;
       if (c == '\n') { Tecla(0x0D); Thread.Sleep(pausaMs); continue; }
       if (c == '\t') { Tecla(0x09); Thread.Sleep(pausaMs); continue; }
-      var a = new INPUT[2];
-      a[0].type = 1; a[0].u.ki.wScan = c; a[0].u.ki.dwFlags = 4;
-      a[1].type = 1; a[1].u.ki.wScan = c; a[1].u.ki.dwFlags = 4 | 2;
-      Enviar(a);
+      // Programas antiguos (rejillas de Aplifisa y similares) ignoran las letras "Unicode" (VK_PACKET):
+      // se teclea con la tecla real del teclado (VkKeyScan + Mayús/AltGr) y solo si no existe, en Unicode.
+      short vks = VkKeyScan(c);
+      if (vks != -1) {
+        ushort vk = (ushort)(vks & 0xFF); int est = (vks >> 8) & 0xFF;
+        var l = new System.Collections.Generic.List<INPUT>();
+        if ((est & 1) != 0) l.Add(K(0x10, 0)); if ((est & 2) != 0) l.Add(K(0x11, 0)); if ((est & 4) != 0) l.Add(K(0x12, 0));
+        l.Add(K(vk, 0)); l.Add(K(vk, 2));
+        if ((est & 4) != 0) l.Add(K(0x12, 2)); if ((est & 2) != 0) l.Add(K(0x11, 2)); if ((est & 1) != 0) l.Add(K(0x10, 2));
+        Enviar(l.ToArray());
+      } else {
+        var a = new INPUT[2];
+        a[0].type = 1; a[0].u.ki.wScan = c; a[0].u.ki.dwFlags = 4;
+        a[1].type = 1; a[1].u.ki.wScan = c; a[1].u.ki.dwFlags = 4 | 2;
+        Enviar(a);
+      }
       if (pausaMs > 0) Thread.Sleep(pausaMs);
     }
   }
@@ -498,7 +512,7 @@ function Teclear([string]$t) {
   Comprobar-Permisos (Objetivo)
   try { $f = $AE::FocusedElement; if ($f -and $f.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: el campo activo es de contraseña. Las contraseñas las escribe el usuario." } } catch { if ("$_" -match 'BLOQUEADO') { throw } }
   Activar (Objetivo)
-  if ($t.Length -le 400) { [Teclado]::Escribir($t, 12); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
+  if ($t.Length -le 400) { [Teclado]::Escribir($t, 30); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
   return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
 }
 
@@ -543,7 +557,7 @@ function Escribir($ref, [string]$texto, [bool]$borrar) {
     [System.Windows.Forms.SendKeys]::SendWait("^a"); Start-Sleep -Milliseconds 80
     [System.Windows.Forms.SendKeys]::SendWait("{DEL}"); Start-Sleep -Milliseconds 80
   }
-  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 12); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
+  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 30); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
   $v = Valor-De $e
   $comp = if ($null -ne $v) { " Valor actual del campo: `"$v`"." } else { " Comprueba el resultado con leer_ventana." }
   return "Escrito en [$ref] «$($e.Current.Name)».$comp"
