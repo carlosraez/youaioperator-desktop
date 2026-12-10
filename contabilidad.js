@@ -135,6 +135,12 @@ function iniciar({ tokenApp, userData, log = console }) {
         if (r && r.ok) { const env = path.join(dir, "enviados"); fs.mkdirSync(env, { recursive: true }); fs.renameSync(path.join(dir, n), path.join(env, n)); }
       }
     }
+    // 🧭 Exploración de Aplifisa (sin IA) si alguien ha dejado EXPLORAR.txt
+    const marca = path.join(base, "EXPLORAR.txt");
+    if (fs.existsSync(marca)) {
+      fs.renameSync(marca, path.join(base, `EXPLORADO ${new Date().toISOString().slice(0, 16).replace(":", "h")}.txt`));
+      try { await require("./aplifisa-guion").explorar({ tokenApp, gestoria, log }); } catch (e) { log.warn?.("🧭 aplifisa:", e.message); }
+    }
     // 3) Qué exportar y qué importar ahora
     const r = await fetch(`${API}/minipc/aplifisa?${q}`, { headers: H }).catch(() => null);
     if (!r || !r.ok) return;

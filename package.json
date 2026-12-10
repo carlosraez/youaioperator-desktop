@@ -28,6 +28,7 @@
       "reconocer.js",
       "observador.js",
       "contabilidad.js",
+      "aplifisa-guion.js",
       "preload.js",
       "config.js",
       "executor/**",
