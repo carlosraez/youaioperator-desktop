@@ -12,7 +12,7 @@ const TEXTO_ENVIO = /\b(enviar|env[ií]a|send|mandar|responder|reply|reenviar|fo
 const VENTANA_BANCA = /\b(bbva|caixabank|santander|bankinter|sabadell|ing direct|openbank|ibercaja|unicaja|kutxabank|abanca|cajamar|ruralvia|paypal|redsys|bizum|banca (online|electr[oó]nica|digital))\b/i;
 const CAMPO_TARJETA = /\b(tarjeta|card|cvv|cvc|iban|n[uú]mero de cuenta|contrase[ñn]a|password|pin)\b/i;
 // El agente no abre consolas ni ejecuta scripts: podría hacer cualquier cosa sin pasar por los guardarraíles
-const PROGRAMA_PROHIBIDO = /(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|gpedit|taskschd|diskpart|format|reg|sc|net|netsh|bcdedit)(\.exe|\.msc)?$|\.(bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|reg|scr|hta|lnk)$/i;
+const PROGRAMA_PROHIBIDO = /(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|gpedit|taskschd|diskpart|format|reg|sc|net|netsh|bcdedit)(\.exe|\.msc)?$|\.(bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|reg|scr|hta)$/i; // los accesos directos (.lnk) se permiten: uia.ps1 comprueba a qué apuntan
 
 let ejecutor = null;
 const VISION = new Set(["leer_ventana", "abrir_programa", "activar_ventana", "clic_posicion", "teclear"]);

@@ -176,8 +176,20 @@ function Accesos-Escritorio {
 function Abrir-Programa($nombre) {
   $antes = [W32]::GetForegroundWindow()
   try {
-    Start-Process -FilePath $nombre -ErrorAction Stop
+    if ([string]$nombre -match '\.lnk$') {
+      # Acceso directo (p. ej. «Pcont» de Aplifisa): se mira a qué apunta y se abre a través del Explorador de Windows,
+      # para que arranque como el usuario normal y vea las unidades de red (X:, W:…). Abierto desde aquí (como
+      # administrador) programas como Aplifisa se quejan de que «deben iniciarse desde una unidad de red».
+      $destino = (New-Object -ComObject WScript.Shell).CreateShortcut($nombre).TargetPath
+      if ($destino -match '(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|diskpart|reg|net|netsh|bcdedit)(\.exe)?$|\.(bat|cmd|ps1|vbs|js|wsf|msi|reg|scr|hta)$') {
+        throw "BLOQUEADO: el acceso directo apunta a «$destino» (consola o script)."
+      }
+      Start-Process -FilePath "explorer.exe" -ArgumentList ('"' + $nombre + '"') -ErrorAction Stop
+    } else {
+      Start-Process -FilePath $nombre -ErrorAction Stop
+    }
   } catch {
+    if ("$($_.Exception.Message)" -like 'BLOQUEADO*') { throw }
     $acceso = Buscar-Acceso $nombre
     if (-not $acceso) {
       throw "No encuentro «$nombre» para abrirlo. Accesos del Escritorio: $(Accesos-Escritorio). Si lo que te enseñaron fue pinchar un icono, haz eso: screenshot y doble clic en el icono (o abre la ruta exacta que aprendiste)."
