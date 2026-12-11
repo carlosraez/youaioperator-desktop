@@ -106,6 +106,26 @@ function iniciar({ tokenApp, userData, log = console }) {
           }
           if (pendientes.length) log.log?.(`📦 contabilidad: ${pendientes.length} original(es) guardados en ${PENDIENTES}`);
         } catch (e) { log.warn?.("📦 contabilidad:", e.message); }
+        // 📎 Las facturas de antes que ya estaban en la carpeta pero sin copia en la nube: se vuelven a subir
+        //    (solo la copia, no se leen otra vez) para poder verlas con el 📄 del panel
+        try {
+          const tk = await tokenApp();
+          const p = await fetch(`${API}/minipc/sincopia?gestoria=${encodeURIComponent(c.gestoria)}`, { headers: { Authorization: "Bearer " + tk } });
+          const { faltan = [] } = p.ok ? await p.json() : {};
+          let n = 0;
+          for (const d of faltan) {
+            const f = path.join(raiz, String(d.ruta));
+            if (!path.resolve(f).startsWith(path.resolve(raiz)) || !fs.existsSync(f)) {
+              await fetch(`${API}/minipc/sincopia/noesta`, { method: "POST", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ gestoria: c.gestoria, id: d.id }) }).catch(() => {});
+              continue;
+            }
+            const st = fs.statSync(f); if (st.size > 20e6) continue;
+            const r = await fetch(`${API}/documento/copia`, { method: "POST", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" },
+              body: JSON.stringify({ gestoria: c.gestoria, id: d.id, base64: fs.readFileSync(f).toString("base64") }) }).catch(() => null);
+            if (r?.ok) n++;
+          }
+          if (n) log.log?.(`📎 contabilidad: ${n} factura(s) antiguas subidas para verlas en el panel`);
+        } catch (e) { log.warn?.("📎 contabilidad:", e.message); }
       }
     } catch (e) { log.warn?.("📂 contabilidad:", e.message); }
     finally { ocupado = false; }
@@ -128,9 +148,9 @@ function iniciar({ tokenApp, userData, log = console }) {
     }
     // 2) Resultados del operador: importar\hechos y importar\error (el id va al final del nombre: «… - <id>.xml»)
     for (const [dir, ok] of [[path.join(dImp, "hechos"), true], [path.join(dImp, "error"), false]]) {
-      for (const n of fs.readdirSync(dir).filter((x) => /\.xml$/i.test(x))) {
-        const id = n.replace(/\.xml$/i, "").split(" - ").pop();
-        let mensaje = ""; try { mensaje = fs.readFileSync(path.join(dir, n.replace(/\.xml$/i, ".txt")), "utf8"); } catch {}
+      for (const n of fs.readdirSync(dir).filter((x) => /\.(xml|xlsx)$/i.test(x))) {
+        const id = n.replace(/\.(xml|xlsx)$/i, "").split(" - ").pop();
+        let mensaje = ""; try { mensaje = fs.readFileSync(path.join(dir, n.replace(/\.(xml|xlsx)$/i, ".txt")), "utf8"); } catch {}
         const r = await fetch(`${API}/minipc/aplifisa/resultado`, { method: "POST", headers: H, body: JSON.stringify({ gestoria, id, ok, mensaje, nombre: n }) }).catch(() => null);
         if (r && r.ok) { const env = path.join(dir, "enviados"); fs.mkdirSync(env, { recursive: true }); fs.renameSync(path.join(dir, n), path.join(env, n)); }
       }
@@ -145,11 +165,21 @@ function iniciar({ tokenApp, userData, log = console }) {
     const r = await fetch(`${API}/minipc/aplifisa?${q}`, { headers: H }).catch(() => null);
     if (!r || !r.ok) return;
     const { activo, exportar = [], importar = [] } = await r.json();
-    if (!activo) return;
-    fs.writeFileSync(path.join(base, "exportar.txt"), exportar.map((e) => `${e.codigo} - ${limpio(e.nombre)} - ${e.programa}`).join("\r\n") + (exportar.length ? "\r\n" : ""));
-    const yaEstan = new Set([...fs.readdirSync(dImp), ...fs.readdirSync(path.join(dImp, "hechos")), ...fs.readdirSync(path.join(dImp, "error"))].map((x) => x.replace(/\.xml$/i, "").split(" - ").pop()));
+    if (activo) fs.writeFileSync(path.join(base, "exportar.txt"), exportar.map((e) => `${e.codigo} - ${limpio(e.nombre)} - ${e.programa}`).join("\r\n") + (exportar.length ? "\r\n" : ""));
+    const yaEstan = new Set([...fs.readdirSync(dImp), ...fs.readdirSync(path.join(dImp, "hechos")), ...fs.readdirSync(path.join(dImp, "error"))].map((x) => x.replace(/\.(xml|xlsx)$/i, "").split(" - ").pop()));
     for (const i of importar) {
       if (yaEstan.has(i.id)) continue;
+      // 📗 Pase por Excel (Libro de Facturas): un fichero de compras y/o uno de ventas.
+      // Nombre: «<código> - <nombre> - compras|ventas - <dígitos> - <id>.xlsx» → el guion sabe qué configuración «COMPRAS/VENTAS YOUAI <dígitos>» cargar
+      if (i.formato === "excel") {
+        for (const t of i.ficheros || []) {
+          const f = await fetch(`${API}/minipc/aplifisa/fichero?${q}&id=${encodeURIComponent(i.id)}&tipo=${t}`, { headers: H });
+          if (!f.ok) continue;
+          fs.writeFileSync(path.join(dImp, `${i.codigo || "SINCODIGO"} - ${limpio(i.nombre)} - ${t} - ${i.digitos || 8} - ${i.id}.xlsx`), Buffer.from(await f.arrayBuffer()));
+        }
+        log.log?.(`🤖 aplifisa: Excel listo para importar (${i.nombre}, ${i.asientos} facturas)`);
+        continue;
+      }
       const f = await fetch(`${API}/minipc/aplifisa/fichero?${q}&id=${encodeURIComponent(i.id)}`, { headers: H });
       if (!f.ok) continue;
       fs.writeFileSync(path.join(dImp, `${i.codigo} - ${limpio(i.nombre)} - ${i.programa} - ${i.id}.xml`), Buffer.from(await f.arrayBuffer()));
