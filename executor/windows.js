@@ -42,7 +42,7 @@ class EjecutorWindows {
     return this.listo;
   }
 
-  async enviar(accion, args = {}, timeoutMs = 45000) {
+  async enviar(accion, args = {}, timeoutMs = 25000) {
     await this.iniciar();
     const id = this.siguienteId++;
     return new Promise((ok, ko) => {

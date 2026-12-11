@@ -81,7 +81,8 @@ function Escribir-Respuesta($obj) {
 }
 
 function Nombre-Ventana([IntPtr]$h) {
-  try { return $AE::FromHandle($h).Current.Name } catch { return "?" }
+  try { $t = [VentanasRapidas]::Titulo($h); if ($t) { return $t } } catch {}
+  return "?"
 }
 
 function Objetivo {
@@ -96,7 +97,7 @@ function Activar([IntPtr]$h) {
   [W32]::SetForegroundWindow($h) | Out-Null
   Start-Sleep -Milliseconds 120
   if ([W32]::GetForegroundWindow() -ne $h) {
-    try { $AE::FromHandle($h).SetFocus() } catch {}
+    if (-not [VentanasRapidas]::IsHungAppWindow($h)) { try { $AE::FromHandle($h).SetFocus() } catch {} }
     Start-Sleep -Milliseconds 120
   }
   if ([W32]::GetForegroundWindow() -ne $h) {
@@ -118,19 +119,42 @@ function Seguir-Foco {
   return ""
 }
 
+# Lista de ventanas SIN UI Automation: EnumWindows + InternalGetWindowText no esperan a los programas
+# ocupados (Aplifisa trabajando contra la unidad de red dejaba colgada la app entera).
+Add-Type @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class VentanasRapidas {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int InternalGetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static string Titulo(IntPtr h) { var sb = new StringBuilder(512); InternalGetWindowText(h, sb, 512); return sb.ToString(); }
+  public static string Clase(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+  public static uint Proceso(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+  public static List<IntPtr> Visibles() {
+    var l = new List<IntPtr>();
+    EnumWindows((h, x) => { if (IsWindowVisible(h) && GetWindow(h, 4) == IntPtr.Zero && Titulo(h).Trim().Length > 0) l.Add(h); return true; }, IntPtr.Zero);
+    return l;
+  }
+}
+"@
+
 function Listar-Ventanas {
   $lin = New-Object System.Collections.Generic.List[string]
-  $vs = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
-  foreach ($v in $vs) {
+  foreach ($h in [VentanasRapidas]::Visibles()) {
     try {
-      $c = $v.Current
-      $h = [IntPtr]$c.NativeWindowHandle
-      if ($h -eq [IntPtr]::Zero -or $h -eq $propia -or $c.IsOffscreen -or [string]::IsNullOrWhiteSpace($c.Name)) { continue }
-      if ($c.ClassName -in @('Shell_TrayWnd', 'Progman', 'WorkerW')) { continue }
-      $proc = try { (Get-Process -Id $c.ProcessId).ProcessName } catch { "?" }
+      if ($h -eq $propia) { continue }
+      if ([VentanasRapidas]::Clase($h) -in @('Shell_TrayWnd', 'Progman', 'WorkerW')) { continue }
+      $nombre = [VentanasRapidas]::Titulo($h)
+      $proc = try { (Get-Process -Id ([VentanasRapidas]::Proceso($h))).ProcessName } catch { "?" }
       $marca = if ($h -eq $script:objetivo) { "  ← ventana de trabajo" } else { "" }
+      $ocup = if ([VentanasRapidas]::IsHungAppWindow($h)) { " (ocupada: está trabajando, espera unos segundos)" } else { "" }
       $rem = if ($proc -match '^(mstsc|msrdc|msrdcw|wfica32|CDViewer|rdpinit|rdpshell)$') { " (escritorio remoto)" } else { "" }
-      $lin.Add("id=$([int64]$h) · $($c.Name) · [$proc]$rem$marca")
+      $lin.Add("id=$([int64]$h) · $nombre · [$proc]$rem$ocup$marca")
     } catch {}
   }
   if ($lin.Count -eq 0) { return "No hay ventanas abiertas. Usa abrir_programa." }
@@ -142,7 +166,7 @@ function Activar-Ventana($id) {
   if (-not [W32]::IsWindow($h)) { throw "No existe la ventana id=$id. Vuelve a listar_ventanas." }
   $script:objetivo = $h
   Activar $h
-  return "Ventana de trabajo: «$(Nombre-Ventana $h)». Léela con leer_ventana."
+  return "Ventana de trabajo: «$(Nombre-Ventana $h)». Mírala con una captura."
 }
 
 # Busca un acceso directo o programa por nombre aproximado: Escritorio (usuario y público),
