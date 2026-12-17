@@ -942,6 +942,16 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
     $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
     $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
   }
+  # Cuadrícula tenue cada 100 px con su número: ayuda a la IA a calcular bien x e y (programas antiguos sin marcas)
+  try {
+    $gr = [System.Drawing.Graphics]::FromImage($bmp)
+    $lapiz = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(55, 255, 0, 160)), 1
+    $fuente = New-Object System.Drawing.Font "Arial", 9
+    $pincel = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(190, 200, 0, 120))
+    for ($gx = 100; $gx -lt $bmp.Width; $gx += 100) { $gr.DrawLine($lapiz, $gx, 0, $gx, $bmp.Height); $gr.DrawString("$gx", $fuente, $pincel, $gx + 2, 2); $gr.DrawString("$gx", $fuente, $pincel, $gx + 2, $bmp.Height - 16) }
+    for ($gy = 100; $gy -lt $bmp.Height; $gy += 100) { $gr.DrawLine($lapiz, 0, $gy, $bmp.Width, $gy); $gr.DrawString("$gy", $fuente, $pincel, 2, $gy + 2); $gr.DrawString("$gy", $fuente, $pincel, $bmp.Width - 34, $gy + 2) }
+    $gr.Dispose(); $lapiz.Dispose(); $fuente.Dispose(); $pincel.Dispose()
+  } catch {}
   $script:Captura = @{ h = $h; x = $mon.Left; y = $mon.Top; k = $k; w = $bmp.Width; al = $bmp.Height; pantalla = $true }
   $script:Marcas = @{}
   $nombreV = Nombre-Ventana $h

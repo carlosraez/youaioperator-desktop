@@ -225,7 +225,9 @@ async function accionPantalla(acc, opciones = {}) {
   if (t === "wait") { await new Promise((ok) => setTimeout(ok, 1200)); return { pasos: ["Esperando"], salida: "Hecho." }; }
   if (t === "click" || t === "double_click") {
     const x = Number(acc.x), y = Number(acc.y);
-    const info = await nombreEnPunto(x, y);
+    // Programas antiguos (Aplifisa): leerlos por dentro los cuelga o los rompe («Acceso a memoria fallido»): solo la imagen
+    const viejo = /aplifisa|contabilidad|gesti[oó]n fiscal|pcont|contcs|traspaso de datos|importaci[oó]n de (libro|apuntes)/i.test(String(ultima?.ventana || ""));
+    const info = viejo ? { nombre: "", password: false } : await nombreEnPunto(x, y);
     return ejecutarAccion("clic_posicion", { x, y, doble: t === "double_click", derecho: acc.button === "right", elemento: info.nombre || "un punto de la pantalla" }, op);
   }
   if (t === "type") return ejecutarAccion("teclear", { texto: String(acc.text ?? ""), campo: "" }, op);

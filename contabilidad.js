@@ -8,6 +8,8 @@ const os = require("os");
 const { rutaDeRed } = require("./executor/archivos");
 
 const API = "https://europe-west3-droprag-4cb81.cloudfunctions.net/conta";
+// ⏱️ Toda llamada al panel tiene un límite: si no contesta, se sigue (y se reintenta en la siguiente vuelta)
+const fetch = (u, o = {}) => globalThis.fetch(u, { signal: AbortSignal.timeout(/\/calibrar/.test(String(u)) ? 180000 : 45000), ...o });
 const EXT = /\.(pdf|jpe?g|png|webp|xml)$/i;
 const PENDIENTES = "Facturas pendientes de contabilizar"; // carpeta única donde se dejan las que llegan por correo, Drive o WhatsApp
 const limpio = (t) => String(t || "").replace(/[<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Sin nombre";
@@ -212,6 +214,7 @@ NORMAS (no te las saltes nunca):
 - Trabajas sin nadie delante. Mira la pantalla antes de cada clic y comprueba después que ha pasado lo que esperabas.
 - Solo esta empresa. Antes de exportar o importar, la barra de arriba de Aplifisa tiene que poner su código y su nombre. Si no coincide, PARA y pregunta.
 - No borres nada, no cambies configuraciones, no toques otras empresas ni otros programas.
+- Si Aplifisa saca «Acceso a memoria fallido», «Reinicie la aplicación» o se queda en blanco: pulsa Aceptar, ciérralo, ábrelo otra vez y sigue desde el paso 1 (es un fallo suyo, no tuyo).
 - Si Aplifisa pide usuario o contraseña, o sale algo que no esperas (un error, un aviso raro, una ventana desconocida), PARA y pregunta con preguntar_usuario contando qué ves. No improvises.
 - Al terminar, contesta en una o dos frases qué has hecho y qué ha salido.`;
   const abrir = (e) => `Mira primero si Aplifisa ya está abierto: puede estar MINIMIZADO como una barrita pequeña encima de la barra de tareas, o en la barra de tareas; si lo está, ábrelo desde ahí y maximízalo. Solo si no está abierto, ábrelo con el acceso directo «Pcont» del escritorio → Contabilidad. Si sale «Ya existe una instancia», pulsa Aceptar y busca la ventana que ya estaba abierta. Elige la empresa con Utilidades › Seleccionar Empresa Activa: código ${e.codigo} (${e.nombre}).`;
@@ -222,21 +225,30 @@ NORMAS (no te las saltes nunca):
 1. ${abrir(e)}
 2. Comprueba en la barra de arriba que pone ${e.codigo}, ${e.nombre}${anio ? ` y el ejercicio ${anio}` : ""}.
 3. Utilidades › Traspaso de Datos › Exportar a Fichero XML. Déjalo todo marcado, el ejercicio entero.
-4. Guárdalo en la carpeta ${path.join(os.homedir(), "Documents", "YouAI Aplifisa", "exportaciones")} con el nombre exacto «${archivo}». Si ya existe, reemplázalo.
+4. Guárdalo en la carpeta ${path.join(os.homedir(), "Documents", "YouAI Aplifisa", "exportaciones")} con el nombre exacto «${archivo}». Si ya existe, reemplázalo. TRUCO: en el cuadro «Nombre» de la ventana de guardar escribe la ruta completa ${path.join(os.homedir(), "Documents", "YouAI Aplifisa", "exportaciones", archivo)} y pulsa enter.
 5. Comprueba con listar_carpeta que el archivo está ahí. No importes nada.${NO_TOCAR}`,
       archivo, regla: `Aplifisa · exportar ${e.nombre}`, motivo,
     };
   }
   function tareaImportar(i, ficheros, dImp) {
-    const lista = ficheros.map((f) => `«${f}»`).join(" y ");
+    const pasos = ficheros.map((f, n) => {
+      const tipo = /- ventas -/i.test(f) ? "VENTAS" : "COMPRAS";
+      return `FICHERO ${n + 1} (${tipo.toLowerCase()}): ${path.join(dImp, f)}
+   a) Menú Asientos › Captura Masiva › Importación desde Excel › Libro de Facturas. Se abre «Importación de Libro de Facturas».
+   b) Pulsa «Leer Configuración». Se abre una ventana para elegir archivo: en el cuadro «Nombre» escribe ${tipo} YOUAI ${i.digitos || 8} y pulsa enter. Si no lo encuentra, ve a la carpeta V:\\contcs\\configs\\excel\\facturas y elige «${tipo} YOUAI ${i.digitos || 8}».
+   c) Comprueba que se han rellenado los números de columna (Fecha Expedición, Nº Factura, Nombre…) y que «Tipo de Facturas» pone ${tipo === "VENTAS" ? "Ventas" : "Compras"}.
+   d) Pulsa «Ruta del Fichero». En la ventana de elegir archivo, en el cuadro «Nombre» escribe la RUTA COMPLETA: ${path.join(dImp, f)} y pulsa enter.
+   e) Pulsa «Importar». Sale la vista previa «Importación de Apuntes» con los números de Revisar, Correctos, Duplicados y Con errores.
+   f) Si hay alguno en «Con errores» o en «Revisar»: NO grabes. Cancela, mueve el fichero a ${path.join(dImp, "error")} con mover_archivos y apunta qué salió.
+   g) Si todo está en Correctos (los Duplicados ya estaban: Aplifisa los salta): graba. Después mueve el fichero a ${path.join(dImp, "hechos")} con mover_archivos.`;
+    }).join("\n");
     return {
-      instrucciones: `Importa en Aplifisa las facturas nuevas de la empresa ${i.codigo} ${i.nombre} (${i.asientos || "?"} facturas). Fichero(s) en ${dImp}: ${lista}.
-1. ${abrir(i)} Comprueba en la barra de arriba que pone ${i.codigo} y ${i.nombre}.
-2. Por cada fichero: Asientos › Captura Masiva › Importación desde Excel › Libro de Facturas. Carga la configuración «${"COMPRAS o VENTAS"} YOUAI ${i.digitos || 8}» según ponga «compras» o «ventas» en el nombre del fichero, y elige el fichero.
-3. En la vista previa «Importación de Apuntes» mira los números de Revisar, Correctos, Duplicados y Con errores.
-   - Si hay alguno en «Con errores» o en «Revisar»: NO importes. Cancela, mueve el fichero a ${path.join(dImp, "error")} con mover_archivos y di qué salió.
-   - Si todo está en Correctos (los Duplicados ya estaban y Aplifisa los salta solo): importa. Después mueve el fichero a ${path.join(dImp, "hechos")}.
-4. Termina diciendo cuántas se importaron y los números de factura que salieron como Duplicados.${NO_TOCAR}`,
+      instrucciones: `Importa en Aplifisa las facturas nuevas de la empresa ${i.codigo} ${i.nombre} (${i.asientos || "?"} facturas).
+1. ${abrir(i)} Comprueba en la barra naranja de arriba que pone ${i.codigo} y ${i.nombre}.
+2. Por cada fichero, en orden:
+${pasos}
+3. Termina diciendo cuántas se importaron y los números de factura que salieron como Duplicados.
+TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa en el cuadro «Nombre» y pulsa enter: es más seguro que ir carpeta por carpeta.${NO_TOCAR}`,
       regla: `Aplifisa · importar ${i.nombre}`, motivo: `El panel tiene ${i.asientos || ""} facturas listas para meter`,
     };
   }
