@@ -461,6 +461,8 @@ const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 let borde = null;
 let bandeja = null;
 function mostrarBorde(si) {
+  // Windows: el marco a pantalla completa salia NEGRO y tapaba todo (tambien las capturas de la IA)
+  if (process.platform === "win32") si = false;
   if (si) {
     if (borde && !borde.isDestroyed()) return;
     const b = screen.getPrimaryDisplay().bounds;
