@@ -83,10 +83,10 @@ function guardarSesion(s) {
 }
 ipcMain.handle("sesion:guardar", (_e, s) => { guardarSesion(s); return true; });
 
-// ── Entrar con el navegador (Google o cualquier método de droprag.ai) ───────
-// La app escucha un momento en 127.0.0.1, abre droprag.ai/escritorio/conectar en el navegador,
+// ── Entrar con el navegador (Google o cualquier método de youaioperator.com) ───────
+// La app escucha un momento en 127.0.0.1, abre youaioperator.com/escritorio/conectar en el navegador,
 // el usuario entra como siempre y la web devuelve un token de un solo uso que aquí se canjea.
-const WEB = CFG.webBase || "https://droprag.ai";
+const WEB = CFG.webBase || "https://youaioperator.com";
 let loginEnCurso = null;
 
 function paginaRespuesta(titulo, texto, ok) {
@@ -412,7 +412,7 @@ ipcMain.handle("login:navegador", () => {
     servidor.on("error", (e) => terminar({ ok: false, error: `No se pudo iniciar la conexión: ${e.message}` }));
     servidor.listen(0, "127.0.0.1", () => {
       const puerto = servidor.address().port;
-      shell.openExternal(`${WEB}/escritorio/conectar?puerto=${puerto}&estado=${estado}`);
+      shell.openExternal(`${WEB}/escritorio/conectar?puerto=${puerto}&estado=${estado}`).catch(() => terminar({ok:false,error:"No se pudo abrir youaioperator.com. Comprueba el navegador predeterminado."}));
     });
   });
 });
@@ -559,10 +559,15 @@ ipcMain.handle("accion", async (_e, nombre, args, opciones) => {
   const encima = pantalla && win.isAlwaysOnTop();
   if (pantalla) { win.setIgnoreMouseEvents(true); if (encima) win.setAlwaysOnTop(false); }
   const tAccion = Date.now();
-  try { return await acciones.ejecutarAccion(n, args || {}, opciones || {}); }
+  let infoCaptura = "";
+  try {
+    const resultado = await acciones.ejecutarAccion(n, args || {}, opciones || {});
+    if (n === "captura_pantalla") infoCaptura = resultado.contexto || (resultado.imagen ? "OK" : "sin imagen");
+    return resultado;
+  }
   finally {
     // ⏱️ Tiempos de cada acción (para saber dónde se va el tiempo): userData/tiempos.log, solo nombre y ms
-    try { require("fs").appendFileSync(path.join(app.getPath("userData"), "tiempos.log"), `${new Date().toISOString()} ${n}${n === "pantalla" ? ":" + String(args?.accion?.type || "") : ""} ${Date.now() - tAccion}ms\n`); } catch {}
+    try { require("fs").appendFileSync(path.join(app.getPath("userData"), "tiempos.log"), `${new Date().toISOString()} ${n}${n === "pantalla" ? ":" + String(args?.accion?.type || "") : ""} ${Date.now() - tAccion}ms ${infoCaptura}\n`); } catch {}
     if (ACCIONES_PANTALLA.has(n)) ultimaAccionPropia = Date.now();
     if (pantalla && !win.isDestroyed()) { win.setIgnoreMouseEvents(false); if (encima) win.setAlwaysOnTop(true); }
   }

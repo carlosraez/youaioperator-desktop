@@ -168,7 +168,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
       const r = await ejecutor.enviar("ver_pantalla", { limpia: true }, 25000);
       const m = String(r.salida || "").match(/«([^»]+)»/);
       if (m) ultima = { ...ultima, ventana: m[1] };
-      return { pasos: [], salida: String(r.salida || ""), imagen: r.imagen };
+      return { pasos: [], salida: String(r.salida || ""), imagen: r.imagen, contexto: r.contexto };
     } catch (e) { return { pasos: [], salida: `Error: ${String(e?.message || e)}` }; }
   }
   if (!DESCRIPCION[nombre]) return { pasos: [], salida: `Herramienta desconocida en el escritorio: ${nombre}` };

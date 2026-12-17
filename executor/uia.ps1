@@ -438,7 +438,8 @@ function Estado-Clic([IntPtr]$h) {
   $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
   $frente = [W32]::GetForegroundWindow()
   $menu = [Emergentes]::Hay($h)
-  return "$frente|$menu|$mon|$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
+  $mapa = ([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName):$($_.Bounds)" }) -join ";"
+  return "$mapa|$frente|$menu|$mon|$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
 }
 
 function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
@@ -946,6 +947,7 @@ function Texto-Marcas($lineas, [string]$cabecera) {
 # 🖥️ Modo uso de ordenador (como Claude): se ve la PANTALLA entera donde está el programa, con sus
 # menús, desplegables, avisos y diálogos, no solo la foto de su ventana. Las coordenadas son las de esa pantalla.
 function Ver-Pantalla-Completa([IntPtr]$h) {
+  $script:Captura = $null
   $emergente = $false
   try { $emergente = [Emergentes]::Hay($h) } catch {}
   # Si hay un menú abierto no se toca nada (traer la ventana delante lo cerraría)
@@ -956,6 +958,17 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen($mon.Left, $mon.Top, 0, 0, $bmp.Size)
   $g.Dispose()
+  # Detectar una captura vacía antes de superponer las líneas de la cuadrícula.
+  if ($bmp.Width -lt 90 -or $bmp.Height -lt 64 -or (Foto-Vacia $bmp) -or (Estado-Clic $h) -ne $estado) {
+    $bmp.Dispose()
+    throw "La pantalla está vacía o cambió durante la captura. Vuelve a mirar antes de actuar."
+  }
+  $rcActual = New-Object W32+RECT
+  [W32]::GetWindowRect($h, [ref]$rcActual) | Out-Null
+  $contexto = "Monitor $($mon.Width)x$($mon.Height) en ($($mon.Left),$($mon.Top)), pantallas: $([System.Windows.Forms.Screen]::AllScreens.Count). Coordenadas relativas a la imagen, sin sumar el origen."
+  if ($rcActual.Left -lt ($mon.Left-15) -or $rcActual.Right -gt ($mon.Right+15) -or $rcActual.Top -lt ($mon.Top-15) -or $rcActual.Bottom -gt ($mon.Bottom+15)) {
+    $contexto += " Ventana parcialmente visible. Si el control no se ve, no pulses a ciegas."
+  }
   $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($mon.Width, $mon.Height))
   if ($k -lt 1.0) {
     $peq = New-Object System.Drawing.Bitmap ([int]($mon.Width * $k)), ([int]($mon.Height * $k))
@@ -978,7 +991,7 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
   $script:Marcas = @{}
   $nombreV = Nombre-Ventana $h
   $img = A-Jpeg $bmp; $bmp.Dispose()
-  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
+  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; contexto = $contexto; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
 }
 
 # Ver como una persona: espera a que la pantalla se quede quieta, recuerda la anterior

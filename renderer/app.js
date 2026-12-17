@@ -30,6 +30,7 @@ async function tokenValido() {
   });
   const d = await r.json();
   if (!r.ok) {
+    if (r.status === 429 || r.status >= 500) throw new Error("No se pudo renovar la sesión. Inténtalo de nuevo en unos segundos.");
     await api.sesionBorrar();
     mostrarVista();
     throw new Error("La sesión ha caducado: vuelve a entrar");
@@ -596,6 +597,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
             acknowledged_safety_checks: cc.comprobaciones || [],
             output: { type: "computer_screenshot", image_url: cap.imagen || PIXEL_VACIO },
           });
+          if (cap.contexto && cap.imagen) historial.push({role:"user", content:"[Pantalla] " + cap.contexto});
           if (rechazo || !cap.imagen) historial.push({ role: "user", content: rechazo || `(No se pudo hacer la captura: ${String(cap.salida || "").slice(0, 300)})` });
         }
         // Solo las 2 últimas capturas van enteras (ahorro)
@@ -1248,7 +1250,7 @@ $("formLogin").onsubmit = async (e) => {
     $("entrar").disabled = false;
   }
 };
-// Continuar con Google: se entra en droprag.ai con el navegador y la app recibe la sesión
+// Continuar con Google: se entra en youaioperator.com con el navegador y la app recibe la sesión
 $("google").onclick = async () => {
   $("errorLogin").hidden = true;
   $("google").disabled = true;
