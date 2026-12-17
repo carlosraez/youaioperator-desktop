@@ -275,7 +275,7 @@ ipcMain.handle("operador:estado", () => ({ ...operador.estado(), cola: colaOpera
 ipcMain.handle("operador:activar", (_e, v) => { const r = operador.activar(v); mantenerDespierto(); return r; });
 ipcMain.handle("operador:regla", (_e, r) => operador.guardarRegla(r));
 ipcMain.handle("operador:borrar", (_e, id) => operador.borrarRegla(String(id)));
-ipcMain.handle("operador:anotar", (_e, e) => operador.anotar(e || {}));
+ipcMain.handle("operador:anotar", (_e, e) => { const r = operador.anotar(e || {}); try { conta?.anotado?.(e); } catch (x) { console.warn("🤖 aplifisa:", x.message); } return r; });
 ipcMain.handle("operador:parteHora", (_e, h) => operador.ponerParte(String(h || "")));
 ipcMain.handle("operador:parte", () => operador.parte());
 ipcMain.handle("operador:siguiente", () => colaOperador.shift() || null);
@@ -524,11 +524,15 @@ setInterval(() => { if (borde && Date.now() - latidoBorde > 90000) mostrarBorde(
 app.on("before-quit", () => { try { mostrarBorde(false); } catch {} });
 ipcMain.handle("control-total", (_e, v) => { if (typeof v === "boolean") controlTotal = v; return controlTotal; });
 
+// ■ PARAR: el usuario ha pulsado parar → se corta la espera y no se hace ninguna acción más hasta la siguiente tarea
+let detenido = false;
+ipcMain.handle("parar", (_e, v) => { detenido = v !== false; return detenido; });
 async function esperarOrdenadorLibre() {
   if (borde && !borde.isDestroyed()) return; // con control total no se espera: trabaja seguido
   let avisado = false;
   const inicio = Date.now();
   for (;;) {
+    if (detenido) return;
     const idle = powerMonitor.getSystemIdleTime(); // segundos sin tocar ratón ni teclado
     const tocadoPorPersona = idle < IDLE_LIBRE && Date.now() - ultimaAccionPropia > (idle + 2) * 1000;
     if (!tocadoPorPersona) break;
@@ -542,20 +546,101 @@ let compartir = true; // se puede desactivar (ordenador dedicado al operador)
 ipcMain.handle("compartir", (_e, v) => { if (typeof v === "boolean") compartir = v; return compartir; });
 ipcMain.handle("accion", async (_e, nombre, args, opciones) => {
   const n = String(nombre);
+  if (detenido && ACCIONES_PANTALLA.has(n)) return { pasos: [], salida: "Parado por el usuario." };
   if (compartir && ACCIONES_PANTALLA.has(n)) await esperarOrdenadorLibre();
+  if (detenido && ACCIONES_PANTALLA.has(n)) return { pasos: [], salida: "Parado por el usuario." };
   // Mientras hace clic, nuestra ventana deja pasar el ratón y no se queda encima de todo:
   // si la app tapa el programa (p. ej. con «Siempre visible»), los clics irían a la app y no al programa
   const pantalla = ACCIONES_PANTALLA.has(n) && win && !win.isDestroyed();
   const encima = pantalla && win.isAlwaysOnTop();
   if (pantalla) { win.setIgnoreMouseEvents(true); if (encima) win.setAlwaysOnTop(false); }
+  const tAccion = Date.now();
   try { return await acciones.ejecutarAccion(n, args || {}, opciones || {}); }
   finally {
+    // ⏱️ Tiempos de cada acción (para saber dónde se va el tiempo): userData/tiempos.log, solo nombre y ms
+    try { require("fs").appendFileSync(path.join(app.getPath("userData"), "tiempos.log"), `${new Date().toISOString()} ${n}${n === "pantalla" ? ":" + String(args?.accion?.type || "") : ""} ${Date.now() - tAccion}ms\n`); } catch {}
     if (ACCIONES_PANTALLA.has(n)) ultimaAccionPropia = Date.now();
     if (pantalla && !win.isDestroyed()) { win.setIgnoreMouseEvents(false); if (encima) win.setAlwaysOnTop(true); }
   }
 });
 
+// ⚡ MODO DIRECTO: el programa que el usuario estaba usando justo antes de pulsar en la app
+ipcMain.handle("directo:anterior", () => new Promise((ok) => {
+  if (process.platform !== "darwin") return ok(null);
+  const { execFile } = require("child_process");
+  execFile("lsappinfo", ["visibleProcessList"], { timeout: 3000 }, async (err, so) => {
+    if (err) return ok(null);
+    const asns = String(so).match(/ASN:0x[0-9a-f]+-0x[0-9a-f]+/gi) || [];
+    for (const asn of asns.slice(0, 8)) {
+      const info = await new Promise((r) => execFile("lsappinfo", ["info", "-only", "pid", "-only", "name", asn], { timeout: 2000 }, (_e, o) => r(String(o || ""))));
+      const pid = Number((info.match(/"pid"=(\d+)/) || [])[1]);
+      const nombre = (info.match(/"LSDisplayName"="([^"]*)"/) || [])[1] || "";
+      if (pid && pid !== process.pid) return ok({ pid, nombre });
+    }
+    ok(null);
+  });
+}));
 ipcMain.handle("encima", (_e, valor) => { win?.setAlwaysOnTop(!!valor); return !!valor; });
+
+// 🔲 MODO MINI: mientras trabaja, la app se esconde y queda un cuadradito en la esquina (con ■ para parar y ⤢ para verla),
+// así se ve el programa en el que trabaja. Al terminar (o si pregunta algo) vuelve la ventana normal.
+let burbuja = null;
+function crearBurbuja() {
+  if (burbuja && !burbuja.isDestroyed()) return burbuja;
+  const { workArea } = screen.getDisplayMatching(win.getBounds());
+  const W = 360, H = 170;
+  burbuja = new BrowserWindow({
+    width: W, height: H, x: workArea.x + workArea.width - W - 14, y: workArea.y + workArea.height - H - 14,
+    frame: false, transparent: true, resizable: false, movable: true, skipTaskbar: true, hasShadow: false,
+    alwaysOnTop: true, show: false, fullscreenable: false, focusable: false, webPreferences: { sandbox: true },
+  });
+  burbuja.setAlwaysOnTop(true, "screen-saver");
+  try { burbuja.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch {}
+  try { burbuja.setContentProtection(true); } catch {} // no sale en las capturas que mira la IA
+  // Panel de trabajo: qué está haciendo ahora (últimos pasos), cuánto lleva, y Parar / Ver la app
+  const html = `<html><body style="margin:0;background:transparent;overflow:hidden;font:13px -apple-system,Segoe UI,sans-serif;color:#e5e7eb;-webkit-user-select:none">
+<div style="position:fixed;inset:6px;border-radius:16px;background:rgba(11,13,18,.94);border:2px solid #7c3aed;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;flex-direction:column;padding:10px 12px;gap:6px;-webkit-app-region:drag">
+  <div style="display:flex;align-items:center;gap:8px">
+    <div style="width:14px;height:14px;border-radius:50%;border:2.5px solid #3b3f5c;border-top-color:#a78bfa;animation:g .9s linear infinite"></div>
+    <b style="flex:1">YouAI está trabajando</b><span id="t" style="color:#9ca3af;font-size:12px">0:00</span>
+  </div>
+  <div id="pasos" style="flex:1;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;font-size:12px;line-height:1.35"></div>
+  <div style="display:flex;gap:8px;-webkit-app-region:no-drag">
+    <a href="youai:parar" style="flex:1;height:26px;border-radius:8px;background:#ef4444;color:#fff;text-decoration:none;display:flex;align-items:center;justify-content:center;font-weight:600">■ Parar</a>
+    <a href="youai:ver" style="flex:1;height:26px;border-radius:8px;background:#2a2e45;color:#fff;text-decoration:none;display:flex;align-items:center;justify-content:center">⤢ Ver la app</a>
+  </div>
+</div><style>@keyframes g{to{transform:rotate(360deg)}}#pasos div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#9ca3af}#pasos div:last-child{color:#fff}</style>
+<script>window.t0=Date.now();window.reset=()=>{window.t0=Date.now();document.getElementById("pasos").innerHTML=""};setInterval(()=>{const s=Math.floor((Date.now()-window.t0)/1000);document.getElementById("t").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")},1000);
+window.paso=(x)=>{const p=document.getElementById("pasos");const d=document.createElement("div");d.textContent=x;p.appendChild(d);while(p.children.length>4)p.firstChild.remove();};</script></body></html>`;
+  burbuja.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+  burbuja.webContents.on("will-navigate", (e, url) => {
+    e.preventDefault();
+    if (url === "youai:parar") win?.webContents.send("operador:parar");
+    if (url === "youai:ver") mini(false);
+  });
+  burbuja.on("closed", () => { burbuja = null; });
+  return burbuja;
+}
+function mini(v) {
+  if (!win || win.isDestroyed()) return false;
+  if (v) {
+    win.webContents.setBackgroundThrottling(false); // escondida tiene que seguir trabajando a la misma velocidad
+    const b = crearBurbuja();
+    const mostrar = () => { if (b.isDestroyed()) return; if (!b.isVisible()) b.webContents.executeJavaScript("window.reset&&window.reset()").catch(() => {}); b.showInactive(); };
+    b.webContents.isLoading() ? b.once("ready-to-show", mostrar) : mostrar();
+    win.hide();
+  } else {
+    if (burbuja && !burbuja.isDestroyed()) burbuja.hide();
+    win.showInactive?.(); win.show();
+  }
+  return !!v;
+}
+ipcMain.handle("mini", (_e, v) => mini(!!v));
+// Cada paso que pinta la app se ve también en el panel pequeño
+ipcMain.on("mini-paso", (_e, texto) => {
+  if (!burbuja || burbuja.isDestroyed() || !burbuja.isVisible()) return;
+  burbuja.webContents.executeJavaScript(`window.paso && window.paso(${JSON.stringify(String(texto || "").slice(0, 160))})`).catch(() => {});
+});
 
 // En Mac, controlar otros programas necesita el permiso de Accesibilidad: macOS lo pide aquí
 ipcMain.handle("permisos", (_e, preguntar = true) => {
@@ -602,8 +687,36 @@ function actualizaciones() {
   ipcMain.handle("actualizacion:instalar", () => { if (actualizacionLista) { try { mostrarBorde(false); } catch {} autoUpdater.quitAndInstall(true, true); } return !!actualizacionLista; });
 }
 app.whenReady().then(() => actualizaciones());
+// 🔐 PERMISOS DE MAC sin líos: la app se apunta sola en las listas (Accesibilidad y Grabación de pantalla) y,
+// en cuanto el usuario activa el interruptor, se reinicia sola para que macOS se lo aplique (si no está trabajando).
+app.whenReady().then(() => {
+  if (process.platform !== "darwin" || !app.isPackaged) return;
+  const ax = () => { try { return systemPreferences.isTrustedAccessibilityClient(false); } catch { return true; } };
+  const pant = () => { try { return systemPreferences.getMediaAccessStatus("screen") === "granted"; } catch { return true; } };
+  let tenia = { ax: ax(), pant: pant() };
+  if (tenia.ax && tenia.pant) return;
+  setTimeout(async () => {
+    // Pedir el permiso hace que macOS meta «YouAI Operator» en la lista (apagado): el usuario solo tiene que encenderlo
+    if (!tenia.ax) { try { systemPreferences.isTrustedAccessibilityClient(true); } catch {} }
+    if (!tenia.pant) { try { await require("electron").desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }); } catch {} }
+  }, 2500);
+  const t = setInterval(() => {
+    const ahora = { ax: ax(), pant: pant() };
+    const nuevo = (!tenia.ax && ahora.ax) || (!tenia.pant && ahora.pant);
+    tenia = { ax: tenia.ax || ahora.ax, pant: tenia.pant || ahora.pant };
+    if (nuevo) reiniciarPorPermiso = true;
+    if (reiniciarPorPermiso && !ocupadoOperador) {
+      clearInterval(t);
+      try { new Notification({ title: "YouAI Operator", body: "Permiso activado. Me reinicio para aplicarlo." }).show(); } catch {}
+      setTimeout(() => { app.relaunch(); app.exit(0); }, 1200);
+    } else if (tenia.ax && tenia.pant && !reiniciarPorPermiso) clearInterval(t);
+  }, 2000);
+});
+let reiniciarPorPermiso = false;
 // 📂 YouAI Contabilidad: si este ordenador es el mini PC de una gestoría, sube solo los documentos nuevos de su carpeta
-app.whenReady().then(() => { try { require("./contabilidad").iniciar({ tokenApp, userData: app.getPath("userData") }); } catch (e) { console.warn("📂 contabilidad:", e.message); } });
+// 🤖 Contabilidad: además de subir/archivar, las órdenes ▶️ del panel se convierten en tareas del operador (clics en Aplifisa)
+let conta = null;
+app.whenReady().then(() => { try { conta = require("./contabilidad").iniciar({ tokenApp, userData: app.getPath("userData"), encolar: (t) => operador?.emit("tarea", t) }); } catch (e) { console.warn("📂 contabilidad:", e.message); } });
 
 app.whenReady().then(() => { if (process.platform === "darwin" && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, "build", "icon.png")); } catch {} } });
 app.whenReady().then(() => {

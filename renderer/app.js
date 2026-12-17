@@ -102,6 +102,7 @@ function pintarMensaje(texto, clase, imagenes = []) {
 
 let grupoPasos = null;
 function pintarPaso(texto) {
+  try { api.miniPaso?.(String(texto || "").replace(/\*\*/g, "")); } catch {}
   if (!grupoPasos) {
     grupoPasos = document.createElement("details");
     grupoPasos.className = "pasos";
@@ -120,6 +121,7 @@ function cerrarGrupoPasos() { grupoPasos = null; }
 
 function preguntar(texto, esConfirmacion) {
   return new Promise((resolver) => {
+    if (trabajandoMini) salirMini();
     $("pregunta").hidden = false;
     $("preguntaTexto").textContent = texto;
     $("preguntaInput").value = "";
@@ -128,6 +130,7 @@ function preguntar(texto, esConfirmacion) {
     const fin = (respuesta) => {
       $("pregunta").hidden = true;
       $("preguntaSi").onclick = $("preguntaNo").onclick = $("preguntaResponder").onclick = null;
+      if (trabajandoMini && !parado) setTimeout(entrarMini, 400);
       resolver(respuesta);
     };
     const extra = () => ($("preguntaInput").value.trim() ? ` Comentario del usuario: ${$("preguntaInput").value.trim()}` : "");
@@ -142,6 +145,7 @@ let aprobacionPrevia = false; // el usuario acaba de decir "sí" a confirmar_con
 let siATodo = false;          // "Sí a todo" en la tarea actual (nunca aplica a lo BLOQUEADO)
 function confirmarAccion(detalle) {
   return new Promise((resolver) => {
+    if (trabajandoMini) salirMini();
     $("pregunta").hidden = false;
     $("preguntaTexto").textContent = `⚠️ El agente quiere: ${detalle}\n¿Lo permites?`;
     $("preguntaInput").hidden = true;
@@ -152,6 +156,7 @@ function confirmarAccion(detalle) {
       $("preguntaInput").hidden = false;
       $("preguntaResponder").textContent = "Responder";
       $("preguntaSi").onclick = $("preguntaNo").onclick = $("preguntaResponder").onclick = null;
+      if (trabajandoMini && !parado) setTimeout(entrarMini, 400);
       resolver(v);
     };
     $("preguntaSi").onclick = () => fin(true);
@@ -189,6 +194,17 @@ function avisoAdmin(programa) {
 let mensajesEnMarcha = [];
 const tareaEnMarcha = () => $("enviar").hidden && !$("parar").hidden;
 const sinPreguntar = () => { try { return localStorage.getItem("youai_sinPreguntar") === "1"; } catch { return false; } };
+// ✅ TAREAS PROBADAS: si una tarea ya salió bien una vez, la siguiente vez (repetida o programada) no pregunta
+// para enviar/registrar/guardar. Borrar, firmar, publicar o cerrar ventanas SIEMPRE se pregunta; pagos y contraseñas siguen bloqueados.
+const SIEMPRE_PREGUNTA = /borra|firma|publica|cerrar la ventana|elimina/i;
+const probadas = () => { try { return new Set(JSON.parse(localStorage.getItem("youai_probadas") || "[]")); } catch { return new Set(); } };
+function marcarProbada(nombre) {
+  const n = String(nombre || "").trim(); if (!n) return;
+  const s = probadas(); s.add(n);
+  try { localStorage.setItem("youai_probadas", JSON.stringify([...s].slice(-200))); } catch {}
+}
+let tareaProbada = false; // la tarea en marcha ya funcionó antes
+const permisoAutomatico = (motivo) => !SIEMPRE_PREGUNTA.test(String(motivo || "")) && (tareaProbada || sinPreguntar());
 // 💶 Coste en directo de la tarea (solo cuentas del equipo: el servidor no lo manda a los clientes)
 let costeTarea = { eur: 0, pasos: 0, inicio: Date.now(), visto: false };
 const eur = (x) => `${(Number(x) || 0).toLocaleString("es-ES", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} €`;
@@ -291,8 +307,9 @@ async function repetirAprendido(a) {
           else return await parar(`no encuentro «${txt || x.elemento || "un campo"}» en la pantalla`);
         }
       }
-      const r = await api.accion(accionFinal, args, { confirmado: false });
+      let r = await api.accion(accionFinal, args, { confirmado: false });
       (r.pasos || []).forEach(pasoVisible);
+      if (r.confirmar && !SIEMPRE_PREGUNTA.test(r.confirmar)) { pintarPaso(`✔️ Ya lo hiciste así antes: ${r.confirmar}`); r = await api.accion(accionFinal, args, { confirmado: true }); (r.pasos || []).forEach(pasoVisible); }
       if (r.confirmar) return await parar(`este paso necesita permiso (${r.confirmar}): hazlo tú con confirmar_con_usuario`);
       const sal = String(r.salida || "");
       if (/^(Error|⛔|BLOQUEADO)|No existe|no está visible/.test(sal)) return await parar(sal.slice(0, 200));
@@ -310,7 +327,7 @@ async function ejecutarHerramienta(nombre, a) {
   if (desatendido && (nombre === "confirmar_con_usuario" || nombre === "preguntar_usuario")) throw new Duda(a.pregunta);
   if (nombre === "confirmar_con_usuario") {
     if (siATodo) return "sí (el usuario ya dio permiso para toda la tarea)";
-    if (sinPreguntar() && !/borra|elimina|firma|publica|pag|transfer/i.test(String(a.pregunta || ""))) { pintarPaso("✔️ Sigo sin preguntar (modo sin preguntar)"); return "sí (el usuario trabaja en modo «sin preguntar»: decide tú lo razonable y sigue sin volver a preguntar; solo para borrar, firmar, publicar o pagar se pregunta)"; }
+    if ((sinPreguntar() || tareaProbada) && !/borra|elimina|firma|publica|pag|transfer/i.test(String(a.pregunta || ""))) { pintarPaso("✔️ Sigo sin preguntar (modo sin preguntar)"); return "sí (el usuario trabaja en modo «sin preguntar»: decide tú lo razonable y sigue sin volver a preguntar; solo para borrar, firmar, publicar o pagar se pregunta)"; }
     pintarPaso("Pidiendo confirmación");
     const r = await preguntar(a.pregunta, true);
     aprobacionPrevia = /^sí/i.test(r);
@@ -339,7 +356,7 @@ async function ejecutarHerramienta(nombre, a) {
     let ok = aprobacionPrevia;
     aprobacionPrevia = false;
     // 🔓 «Sin preguntar»: trabaja solo y se da permiso para enviar/registrar; borrar, firmar, publicar o cerrar ventanas SIEMPRE se pregunta
-    if (!ok && sinPreguntar() && !/borra|firma|publica|cerrar la ventana|elimina/i.test(r.confirmar)) { ok = true; pintarPaso(`✔️ Permitido (modo sin preguntar): ${r.confirmar}`); }
+    if (!ok && permisoAutomatico(r.confirmar)) { ok = true; pintarPaso(`✔️ ${tareaProbada ? "Tarea ya probada" : "Modo sin preguntar"}: ${r.confirmar}`); }
     if (!ok && desatendido) throw new Duda(`Necesito tu permiso para: ${r.confirmar}`);
     if (!ok) ok = await confirmarAccion(r.confirmar);
     if (!ok) return "El usuario NO ha permitido esta acción. No la repitas; pregunta qué prefiere o continúa con otra cosa.";
@@ -357,9 +374,33 @@ async function ejecutarHerramienta(nombre, a) {
 // ── BUCLE DEL AGENTE ────────────────────────────────────────────────────────
 let historial = [];
 let parado = false;
+// 🔲 Mientras trabaja: la app se hace un cuadradito (se ve el programa). Vuelve al terminar o cuando pregunta.
+const usarMini = () => { try { return localStorage.getItem("youai_mini") !== "0"; } catch { return true; } };
+let trabajandoMini = false;
+function entrarMini() { trabajandoMini = true; if (usarMini() && $("pregunta").hidden) api.mini?.(true).catch(() => {}); }
+function salirMini(fin = false) { if (fin) trabajandoMini = false; api.mini?.(false).catch(() => {}); }
 // 🛑 Botón de pánico: corta también la espera al servidor (antes solo paraba entre pasos)
 let controlParo = null;
-function pararYa() { parado = true; try { controlParo?.abort(); } catch {} }
+function pararYa() {
+  parado = true;
+  try { controlParo?.abort(); } catch {}
+  api.parar?.(true).catch(() => {});
+  // Si estaba esperando una respuesta o un permiso, se contesta «no» para que no se quede colgado
+  if (!$("pregunta").hidden) ($("preguntaNo").hidden ? $("preguntaResponder") : $("preguntaNo")).click();
+  if (!$("pregunta").hidden) $("pregunta").hidden = true;
+  pintarPaso("■ Parando…");
+  // Parada forzosa: si en 3 s no ha terminado sola (algo se ha quedado esperando), se suelta la app igualmente
+  setTimeout(() => {
+    if ($("parar").hidden) return;
+    $("pregunta").hidden = true;
+    quitarIndicador(); cerrarGrupoPasos();
+    $("enviar").hidden = false; $("parar").hidden = true;
+    ordenEnMarcha = false; opOcupado = false;
+    api.trabajando?.(false).catch?.(() => {}); api.finTarea?.().catch(() => {});
+    salirMini(true);
+    pintarMensaje("Tarea parada.", "agente");
+  }, 3000);
+}
 let acciones = 0;
 let proximoAviso = 400; // solo un freno de seguridad muy alto: trabaja solo hasta terminar (se puede parar con «Parar»)
 let ultimoLoteSalida = new Set();
@@ -467,6 +508,8 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
   aprobacionPrevia = false;
   $("enviar").hidden = true;
   $("parar").hidden = false;
+  await api.parar?.(false).catch(() => {});
+  entrarMini();
   pintarMensaje(opc.mostrar || tarea, opc.mostrar ? "usuario operador" : "usuario", imagenes);
   if (!convId) { convId = nuevoIdConv(); convTitulo = (tarea || "Tarea con imágenes").replace(/\s+/g, " ").slice(0, 70); }
   historial.push({
@@ -531,7 +574,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
             if (r.confirmar) {
               let ok = aprobacionPrevia;
               aprobacionPrevia = false;
-              if (!ok && sinPreguntar() && !/borra|firma|publica|cerrar la ventana|elimina/i.test(r.confirmar)) { ok = true; pintarPaso(`✔️ Permitido (modo sin preguntar): ${r.confirmar}`); }
+              if (!ok && permisoAutomatico(r.confirmar)) { ok = true; pintarPaso(`✔️ ${tareaProbada ? "Tarea ya probada" : "Modo sin preguntar"}: ${r.confirmar}`); }
               if (!ok && desatendido) { dudaPendiente = `Necesito tu permiso para: ${r.confirmar}`; parado = true; rechazo = "En pausa: se ha pedido permiso al usuario."; break; }
               if (!ok) ok = await confirmarAccion(r.confirmar);
               if (!ok) { rechazo = `El usuario NO ha permitido: ${r.confirmar}. No lo repitas; sigue con otra cosa o pregunta.`; break; }
@@ -628,6 +671,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
     guardarConversacion();
     $("enviar").hidden = false;
     $("parar").hidden = true;
+    salirMini(true); // vuelve la ventana normal para ver lo que ha hecho
     $("entrada").focus();
   }
 }
@@ -1486,8 +1530,10 @@ async function siguienteOperador() {
     refrescarOperador();
     const texto = `[Tarea automática del operador «${t.regla}». Motivo: ${t.motivo}]\n\n${t.instrucciones}\n\n` +
       `(Trabajas sin nadie delante. Si te falta un dato, algo no encaja con lo que te enseñaron o necesitas permiso para enviar, pagar o borrar, pregúntalo con preguntar_usuario o confirmar_con_usuario: la tarea quedará en pausa hasta que el usuario conteste. No adivines.)`;
-    await hacerTarea(texto, [], { desatendido: true, regla: t.regla, mostrar: `🤖 ${t.regla} · ${t.motivo}` });
+    tareaProbada = probadas().has(`regla:${t.regla}`);
+    try { await hacerTarea(texto, [], { desatendido: true, regla: t.regla, mostrar: `🤖 ${t.regla} · ${t.motivo}` }); } finally { tareaProbada = false; }
     const r = ultimoResultado;
+    if (r.estado === "hecho") marcarProbada(`regla:${t.regla}`);
     await api.opAnotar({ id: t.id, estado: r.estado, resumen: String(r.texto || "").slice(0, 400), pregunta: r.pregunta || "", convId });
     if (r.estado === "duda") {
       api.opAviso(`Tengo una duda · ${t.regla}`, r.pregunta);
@@ -1569,6 +1615,7 @@ async function empezarDictado() {
       e.value = (e.value ? e.value.trimEnd() + " " : "") + (d.texto || "");
       e.dispatchEvent(new Event("input"));
       e.focus();
+      if (modoDirecto && e.value.trim()) $("enviar").click(); // ⚡ modo directo: hablar = ordenar
     } catch (err) {
       pintarMensaje(`No he podido transcribir: ${err.message}`, "agente error");
     } finally {
@@ -2419,3 +2466,95 @@ $("enviar").onclick = async () => {
   return _enviarOriginal();
 };
 setTimeout(() => { if (!$("chat").hidden && $("aviso").hidden) retomarPendiente(); }, 4500);
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ⚡ MODO DIRECTO (tipo «Skydive»): das una orden y la hace YA en el programa que estabas usando.
+// Una orden → lee la ventana (accesibilidad) + captura → UNA llamada (agenteOrden) → todas las acciones seguidas.
+// Mismos guardarraíles que el agente: lo de riesgo se confirma y lo bloqueado no se hace.
+// ═══════════════════════════════════════════════════════════════════════════
+let modoDirecto = false;
+let ordenEnMarcha = false;
+const historialDirecto = [];
+function pintarDirecto() {
+  $("directo").classList.toggle("activo", modoDirecto);
+  $("entrada").placeholder = modoDirecto ? "⚡ Di o escribe una orden: «pon 125 en la base», «guarda»…" : "¿Qué quieres que haga en tu ordenador?";
+}
+$("directo").onclick = () => {
+  modoDirecto = !modoDirecto;
+  pintarDirecto();
+  pintarMensaje(modoDirecto
+    ? "⚡ **Modo directo activado.** Ten delante el programa en el que quieres trabajar, pulsa 🎙️ y da la orden (o escríbela). La hago al momento en ese programa."
+    : "Modo directo desactivado.", "agente");
+};
+async function ordenDirecta(orden) {
+  if (ordenEnMarcha) { pintarMensaje("Un momento, sigo con la orden anterior.", "agente"); return; }
+  ordenEnMarcha = true;
+  parado = false;
+  await api.parar?.(false).catch(() => {});
+  $("enviar").hidden = true; $("parar").hidden = false;
+  entrarMini();
+  grupoPasos = null;
+  const t0 = performance.now();
+  pintarMensaje(orden, "usuario");
+  const hechas = [];
+  try {
+    // El programa que estabas usando antes de venir a la app pasa a ser el de trabajo (y se pone delante)
+    const ant = await api.directoAnterior?.();
+    if (ant?.pid) await api.accion("activar_ventana", { id: ant.pid * 100 }, {});
+    const url = CFG.endpoint.replace(/agenteNavegadorPaso$/, "agenteOrden");
+    for (let ronda = 0; ronda < 3; ronda++) {
+      const tLeer = performance.now();
+      const lv = await api.accion("leer_ventana", {}, {});
+      let imagen = null;
+      try { imagen = (await api.accion("ver_pantalla", { silencioso: true }, {})).imagen || null; } catch {}
+      const tPensar = performance.now();
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
+        body: JSON.stringify({
+          orden: ronda ? `${orden}\n\n(Ya hecho de esta orden: ${hechas.join("; ")}. Haz SOLO lo que falte.)` : orden,
+          ventana: String(lv?.salida || ""), imagen, historial: historialDirecto.slice(-6), so: CFG.plataforma === "win32" ? "windows" : "mac",
+        }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+      console.info(`⚡ ronda ${ronda}: ver ${Math.round(tPensar - tLeer)} ms · pensar ${Math.round(performance.now() - tPensar)} ms · ${d.acciones?.length || 0} acciones`);
+      if (d.texto) { pintarMensaje(d.texto, "agente"); hechas.push(`respondido: ${d.texto}`); break; }
+      if (d.dice) pintarPaso(`⚡ ${d.dice}`);
+      for (const ac of d.acciones || []) {
+        if (parado) throw new Error("parado por ti");
+        let res = await api.accion(ac.nombre, ac.args || {}, {});
+        if (res?.confirmar) {
+          if (!(await confirmarAccion(res.confirmar))) { hechas.push(`NO permitido por el usuario: ${res.confirmar}`); throw new Error("vale, no lo hago"); }
+          res = await api.accion(ac.nombre, ac.args || {}, { confirmado: true });
+        }
+        const sal = String(res?.salida || "");
+        if (/^(Error|⛔|BLOQUEADO)|No existe el elemento/.test(sal)) { hechas.push(`falló ${ac.nombre}: ${sal.slice(0, 120)}`); throw new Error(sal.slice(0, 200)); }
+        hechas.push(`${ac.nombre} ${JSON.stringify(ac.args || {})}`);
+      }
+      if (!d.seguir || parado) break;
+    }
+    if (parado) throw new Error("parado por ti");
+    pintarPaso(`✔️ Hecho en ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  } catch (e) {
+    pintarMensaje(`No he podido: ${e.message}`, "agente error");
+  } finally {
+    historialDirecto.push({ orden, hecho: hechas.join("; ").slice(0, 800) || "nada" });
+    ordenEnMarcha = false;
+    $("enviar").hidden = false; $("parar").hidden = true;
+    salirMini(true);
+  }
+}
+// En modo directo, «Enviar» da la orden en vez de lanzar una tarea
+const _enviarAntesDirecto = $("enviar").onclick;
+$("enviar").onclick = async () => {
+  const t = $("entrada").value.trim();
+  if (modoDirecto && t) {
+    $("entrada").value = "";
+    $("entrada").style.height = "auto";
+    return ordenDirecta(t);
+  }
+  return _enviarAntesDirecto();
+};
+pintarDirecto();

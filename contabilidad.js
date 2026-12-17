@@ -12,7 +12,13 @@ const EXT = /\.(pdf|jpe?g|png|webp|xml)$/i;
 const PENDIENTES = "Facturas pendientes de contabilizar"; // carpeta única donde se dejan las que llegan por correo, Drive o WhatsApp
 const limpio = (t) => String(t || "").replace(/[<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Sin nombre";
 
-function iniciar({ tokenApp, userData, log = console }) {
+function iniciar({ tokenApp, userData, log = console, encolar = null }) {
+  // 🤖 Tareas de Aplifisa que el operador hace solo cuando la gestoría pulsa ▶️ en el panel (ver «ÓRDENES DEL PANEL» abajo)
+  const enCurso = new Map();   // clave → { id, tipo, gestoria, nif, desde }
+  const nifDeExp = {};         // id de la exportación del panel → NIF de la empresa
+  const resumenes = {};        // id de la exportación del panel → lo que contó el operador al importarla
+  const porConfirmar = [];     // empresas recién importadas: hay que volver a exportar para que el panel confirme
+  const terminadas = new Set(); // tareas acabadas (bien o mal): no se repiten solas; para reintentar, otro ▶️ en el panel
   const fichero = path.join(userData, "contabilidad-enviados.json");
   let enviados = {};
   try { enviados = JSON.parse(fs.readFileSync(fichero, "utf8")); } catch {}
@@ -88,7 +94,7 @@ function iniciar({ tokenApp, userData, log = console }) {
         //  · exportar.txt → empresas con facturas nuevas: el operador exporta su XML de Aplifisa a «exportaciones»
         //  · exportaciones\*.xml → se suben (la nube aprende qué ya está metido y prepara el fichero) → «exportaciones\enviados»
         //  · importar\*.xml → ficheros listos: el operador los importa y los mueve a «importar\hechos» o «importar\error»
-        try { await aplifisa(c.gestoria); } catch (e) { log.warn?.("🤖 aplifisa:", e.message); }
+        if (!encolar) { try { await aplifisa(c.gestoria); } catch (e) { log.warn?.("🤖 aplifisa:", e.message); } } // con órdenes del panel lo hace «rapido» cada minuto
         // 📦 Lo que llegó por correo, Drive o WhatsApp: se guarda el original en «Facturas pendientes de contabilizar\<empresa>»
         try {
           const tk = await tokenApp();
@@ -151,8 +157,14 @@ function iniciar({ tokenApp, userData, log = console }) {
       for (const n of fs.readdirSync(dir).filter((x) => /\.(xml|xlsx)$/i.test(x))) {
         const id = n.replace(/\.(xml|xlsx)$/i, "").split(" - ").pop();
         let mensaje = ""; try { mensaje = fs.readFileSync(path.join(dir, n.replace(/\.(xml|xlsx)$/i, ".txt")), "utf8"); } catch {}
+        if (!mensaje) mensaje = resumenes[id] || "";
         const r = await fetch(`${API}/minipc/aplifisa/resultado`, { method: "POST", headers: H, body: JSON.stringify({ gestoria, id, ok, mensaje, nombre: n }) }).catch(() => null);
-        if (r && r.ok) { const env = path.join(dir, "enviados"); fs.mkdirSync(env, { recursive: true }); fs.renameSync(path.join(dir, n), path.join(env, n)); }
+        if (r && r.ok) {
+          const env = path.join(dir, "enviados"); fs.mkdirSync(env, { recursive: true }); fs.renameSync(path.join(dir, n), path.join(env, n));
+          // Importada: se vuelve a exportar esa empresa para que el panel confirme factura a factura lo que entró
+          const [codigo, nombre] = n.split(" - ");
+          if (ok && codigo && !porConfirmar.some((x) => x.codigo === codigo)) porConfirmar.push({ gestoria, codigo, nombre, id });
+        }
       }
     }
     // 🧭 Exploración de Aplifisa (sin IA) si alguien ha dejado EXPLORAR.txt
@@ -164,7 +176,7 @@ function iniciar({ tokenApp, userData, log = console }) {
     // 3) Qué exportar y qué importar ahora
     const r = await fetch(`${API}/minipc/aplifisa?${q}`, { headers: H }).catch(() => null);
     if (!r || !r.ok) return;
-    const { activo, exportar = [], importar = [] } = await r.json();
+    const { activo, exportar = [], importar = [], ordenes = [] } = await r.json();
     if (activo) fs.writeFileSync(path.join(base, "exportar.txt"), exportar.map((e) => `${e.codigo} - ${limpio(e.nombre)} - ${e.programa}`).join("\r\n") + (exportar.length ? "\r\n" : ""));
     const yaEstan = new Set([...fs.readdirSync(dImp), ...fs.readdirSync(path.join(dImp, "hechos")), ...fs.readdirSync(path.join(dImp, "error"))].map((x) => x.replace(/\.(xml|xlsx)$/i, "").split(" - ").pop()));
     for (const i of importar) {
@@ -185,10 +197,139 @@ function iniciar({ tokenApp, userData, log = console }) {
       fs.writeFileSync(path.join(dImp, `${i.codigo} - ${limpio(i.nombre)} - ${i.programa} - ${i.id}.xml`), Buffer.from(await f.arrayBuffer()));
       log.log?.(`🤖 aplifisa: fichero listo para importar (${i.nombre}, ${i.asientos})`);
     }
+    return { ordenes, importar, dImp, dExp };
   }
+
+  // ═══ ÓRDENES DEL PANEL ═════════════════════════════════════════════════════════════════════════════
+  // La gestoría pulsa ▶️ en el panel → aquí se convierte en tareas del operador, que hace los clics en Aplifisa
+  // mirando la pantalla. Nadie escribe nada. Lo que pasa se cuenta en la tarjeta de la empresa del panel.
+  //   1) EXPORTAR la empresa → el XML se sube solo → el panel compara y prepara el Excel con lo nuevo
+  //   2) IMPORTAR ese Excel (solo si la vista previa de Aplifisa sale limpia)
+  //   3) Volver a EXPORTAR → el panel confirma factura a factura lo que entró
+  const limpioNombre = (t) => limpio(t).replace(/-/g, " ").replace(/\s+/g, " ").trim();
+  const NO_TOCAR = `
+NORMAS (no te las saltes nunca):
+- Trabajas sin nadie delante. Mira la pantalla antes de cada clic y comprueba después que ha pasado lo que esperabas.
+- Solo esta empresa. Antes de exportar o importar, la barra de arriba de Aplifisa tiene que poner su código y su nombre. Si no coincide, PARA y pregunta.
+- No borres nada, no cambies configuraciones, no toques otras empresas ni otros programas.
+- Si Aplifisa pide usuario o contraseña, o sale algo que no esperas (un error, un aviso raro, una ventana desconocida), PARA y pregunta con preguntar_usuario contando qué ves. No improvises.
+- Al terminar, contesta en una o dos frases qué has hecho y qué ha salido.`;
+  const abrir = (e) => `Abre Aplifisa Contabilidad si no está abierta (acceso directo «Pcont» del escritorio → Contabilidad). Elige la empresa con Utilidades › Seleccionar Empresa Activa: código ${e.codigo} (${e.nombre}).`;
+  function tareaExportar(g, e, motivo, anio) {
+    const archivo = `${e.codigo} - ${limpioNombre(e.nombre)} - ${e.programa || "contabilidad"}.xml`;
+    return {
+      instrucciones: `Exporta de Aplifisa la contabilidad de la empresa ${e.codigo} ${e.nombre}${anio ? `, ejercicio ${anio}` : ""}.
+1. ${abrir(e)}
+2. Comprueba en la barra de arriba que pone ${e.codigo}, ${e.nombre}${anio ? ` y el ejercicio ${anio}` : ""}.
+3. Utilidades › Traspaso de Datos › Exportar a Fichero XML. Déjalo todo marcado, el ejercicio entero.
+4. Guárdalo en la carpeta ${path.join(os.homedir(), "Documents", "YouAI Aplifisa", "exportaciones")} con el nombre exacto «${archivo}». Si ya existe, reemplázalo.
+5. Comprueba con listar_carpeta que el archivo está ahí. No importes nada.${NO_TOCAR}`,
+      archivo, regla: `Aplifisa · exportar ${e.nombre}`, motivo,
+    };
+  }
+  function tareaImportar(i, ficheros, dImp) {
+    const lista = ficheros.map((f) => `«${f}»`).join(" y ");
+    return {
+      instrucciones: `Importa en Aplifisa las facturas nuevas de la empresa ${i.codigo} ${i.nombre} (${i.asientos || "?"} facturas). Fichero(s) en ${dImp}: ${lista}.
+1. ${abrir(i)} Comprueba en la barra de arriba que pone ${i.codigo} y ${i.nombre}.
+2. Por cada fichero: Asientos › Captura Masiva › Importación desde Excel › Libro de Facturas. Carga la configuración «${"COMPRAS o VENTAS"} YOUAI ${i.digitos || 8}» según ponga «compras» o «ventas» en el nombre del fichero, y elige el fichero.
+3. En la vista previa «Importación de Apuntes» mira los números de Revisar, Correctos, Duplicados y Con errores.
+   - Si hay alguno en «Con errores» o en «Revisar»: NO importes. Cancela, mueve el fichero a ${path.join(dImp, "error")} con mover_archivos y di qué salió.
+   - Si todo está en Correctos (los Duplicados ya estaban y Aplifisa los salta solo): importa. Después mueve el fichero a ${path.join(dImp, "hechos")}.
+4. Termina diciendo cuántas se importaron y los números de factura que salieron como Duplicados.${NO_TOCAR}`,
+      regla: `Aplifisa · importar ${i.nombre}`, motivo: `El panel tiene ${i.asientos || ""} facturas listas para meter`,
+    };
+  }
+  async function estadoPanel(gestoria, empresa, paso, estado, texto) {
+    if (!empresa) return;
+    try {
+      const tk = await tokenApp();
+      await fetch(`${API}/minipc/orden/estado`, { method: "POST", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ gestoria, empresa, paso, estado, texto }) });
+    } catch {}
+  }
+  function poner(clave, t, extra) {
+    if (!encolar) return;
+    const id = "apl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+    if (terminadas.has(clave)) return;
+    enCurso.set(clave, { id, desde: Date.now(), ...extra });
+    encolar({ id, reglaId: "aplifisa", regla: t.regla, instrucciones: t.instrucciones, motivo: t.motivo });
+    estadoPanel(extra.gestoria, extra.nif, extra.tipo, "en cola", t.regla);
+    log.log?.(`🤖 aplifisa: tarea en cola · ${t.regla}`);
+  }
+  const ocupadoCon = (pred) => [...enCurso.values()].some(pred);
+  async function planificar(gestoria, r) {
+    if (!r) return;
+    // Lo que lleva más de 2 h sin acabar se suelta (el panel ya lo enseña como parado)
+    for (const [k, v] of enCurso) if (Date.now() - v.desde > 2 * 3600e3) enCurso.delete(k);
+    // 2) Importar lo que el panel ha dejado listo
+    const sueltos = fs.readdirSync(r.dImp).filter((x) => /\.(xlsx|xml)$/i.test(x));
+    for (const i of r.importar) {
+      const fich = sueltos.filter((x) => x.replace(/\.(xml|xlsx)$/i, "").split(" - ").pop() === i.id);
+      if (!fich.length || enCurso.has("imp:" + i.id)) continue;
+      nifDeExp[i.id] = i.nif;
+      poner("imp:" + i.id, tareaImportar(i, fich, r.dImp), { tipo: "importar", gestoria, nif: i.nif, expId: i.id, ficheros: fich, dImp: r.dImp });
+    }
+    // 3) Confirmar lo importado (volver a exportar)
+    for (const c of porConfirmar.splice(0)) {
+      const e = r.ordenes.find((o) => o.codigo === c.codigo) || { codigo: c.codigo, nombre: c.nombre };
+      const nif = nifDeExp[c.id] || e.nif || null;
+      if (ocupadoCon((v) => v.tipo === "exportar" && v.codigo === c.codigo && Date.now() - v.desde < 3600e3 && !terminadas.has([...enCurso].find(([, x]) => x === v)?.[0]))) { porConfirmar.push(c); continue; } // espera a la otra exportación
+      const t = tareaExportar(gestoria, e, "Comprobar en Aplifisa lo que se acaba de meter");
+      poner("conf:" + c.id, { ...t, regla: `Aplifisa · comprobar ${e.nombre}` }, { tipo: "exportar", gestoria, nif, codigo: c.codigo, archivo: t.archivo });
+    }
+    // 1) Órdenes nuevas (▶️): exportar, salvo que esa empresa ya tenga algo en marcha
+    for (const o of r.ordenes) {
+      const clave = `exp:${o.nif}|${o.desde}`;
+      if (!o.codigo || enCurso.has(clave) || ocupadoCon((v) => v.nif === o.nif)) continue;
+      const t = tareaExportar(gestoria, o, `Orden del panel (${new Date(o.desde).toLocaleString("es-ES")})`, o.anio);
+      poner(clave, t, { tipo: "exportar", gestoria, nif: o.nif, codigo: o.codigo, archivo: t.archivo });
+    }
+  }
+  // Cuando el operador apunta cómo va una tarea, se cuenta en el panel y se comprueba que hizo lo que tocaba
+  function anotado(e) {
+    if (!e?.id || !String(e.id).startsWith("apl-")) return;
+    const [clave, v] = [...enCurso.entries()].find(([, x]) => x.id === e.id) || [];
+    if (!v) return;
+    const texto = e.estado === "duda" ? e.pregunta || e.resumen : e.resumen || "";
+    if (e.estado === "trabajando") return estadoPanel(v.gestoria, v.nif, v.tipo, "trabajando", v.tipo === "importar" ? "Metiendo las facturas en Aplifisa" : "Exportando de Aplifisa");
+    if (!["hecho", "duda", "error"].includes(e.estado)) return;
+    if (e.estado !== "duda") terminadas.add(clave);
+    if (e.estado === "hecho" && v.tipo === "importar") {
+      // Si dice que ha terminado pero el fichero sigue sin mover, no se da por bueno
+      const sigue = (v.ficheros || []).filter((f) => fs.existsSync(path.join(v.dImp, f)));
+      if (sigue.length) { estadoPanel(v.gestoria, v.nif, "importar", "error", `Dice que ha terminado pero el fichero sigue sin importar. ${texto}`); enCurso.delete(clave); return; }
+      resumenes[v.expId] = texto;
+    }
+    if (e.estado === "hecho" && v.tipo === "exportar" && v.archivo) {
+      const dExp = path.join(os.homedir(), "Documents", "YouAI Aplifisa", "exportaciones");
+      const hay = fs.existsSync(path.join(dExp, v.archivo)) || fs.readdirSync(path.join(dExp, "enviados")).some((x) => x.endsWith(v.archivo));
+      if (!hay) { estadoPanel(v.gestoria, v.nif, "exportar", "error", `No encuentro la exportación «${v.archivo}». ${texto}`); enCurso.delete(clave); return; }
+    }
+    estadoPanel(v.gestoria, v.nif, v.tipo, e.estado, texto);
+    if (e.estado !== "duda") setTimeout(() => enCurso.delete(clave), e.estado === "hecho" && v.tipo === "exportar" ? 5 * 60e3 : 0); // da tiempo a que el panel lea la exportación
+    if (e.estado === "hecho") setTimeout(rapido, 3000);
+  }
+  // Cada minuto: subir/bajar ficheros de Aplifisa y poner las tareas que toquen (barato: sin IA)
+  let gestorias = [], ocupadoApl = false;
+  async function rapido() {
+    if (ocupadoApl || !encolar) return;
+    ocupadoApl = true;
+    try {
+      if (!gestorias.length) {
+        const tk = await tokenApp().catch(() => null); if (!tk) return;
+        const r = await fetch(API + "/minipc", { headers: { Authorization: "Bearer " + tk } }).catch(() => null);
+        if (r?.ok) gestorias = (await r.json()).gestorias || [];
+      }
+      for (const g of gestorias) { try { await planificar(g, await aplifisa(g)); } catch (e) { log.warn?.("🤖 aplifisa:", e.message); } }
+    } finally { ocupadoApl = false; }
+  }
+  setTimeout(rapido, 20 * 1000);
+  setInterval(rapido, 60 * 1000);
+  setInterval(() => { gestorias = []; }, 30 * 60 * 1000);
 
   setTimeout(vuelta, 60 * 1000);
   setInterval(vuelta, 10 * 60 * 1000);
+  return { anotado };
 }
 
 module.exports = { iniciar };

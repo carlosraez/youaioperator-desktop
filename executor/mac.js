@@ -42,15 +42,15 @@ function run(argv) {
     if (!ps.length) throw new Error("ESE_PROGRAMA_YA_NO_ESTA");
     return ps[0];
   };
-  const alFrente = (p) => { p.frontmost = true; delay(0.2); };
+  const alFrente = (p) => { if (seguro(() => p.frontmost(), false)) return; p.frontmost = true; delay(0.2); };
   const porRuta = (w, ruta) => { let e = w; for (const i of ruta) e = e.uiElements[i]; return e; };
   const pegar = (t) => {
     const app = Application.currentApplication();
     app.includeStandardAdditions = true;
     app.setTheClipboardTo(t);
-    delay(0.1);
+    delay(0.05);
     se.keystroke("v", { using: "command down" });
-    delay(0.25);
+    delay(0.15); // que el programa lea el portapapeles antes de la siguiente acción
   };
 
   switch (a.accion) {
@@ -66,8 +66,26 @@ function run(argv) {
         if (pids[i] === a.propio) continue;
         const titulos = seguro(() => ps[i].windows.name(), []);
         titulos.forEach((t, wi) => res.push({ pid: pids[i], wi, titulo: t || "(sin título)", proceso: nombres[i] }));
+        // Navegadores: también sus pestañas (el programa de trabajo puede ser una web en otra pestaña)
+        if (["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"].includes(nombres[i])) {
+          const nav = seguro(() => Application(nombres[i]), null);
+          const ws = nav ? seguro(() => nav.windows(), []) : [];
+          ws.forEach((w, wi) => seguro(() => w.tabs(), []).forEach((tb, ti) => {
+            if (ti > 25) return;
+            res.push({ pid: pids[i], wi, ti, pestana: true, titulo: seguro(() => tb.title(), ""), url: seguro(() => tb.url(), ""), proceso: nombres[i] });
+          }));
+        }
       }
       return out({ ventanas: res });
+    }
+    case "activar_pestana": {
+      const nav = Application(a.proceso);
+      const w = nav.windows[a.wi || 0];
+      w.activeTabIndex = (a.ti || 0) + 1;
+      seguro(() => { w.index = 1; return true; }, false);
+      nav.activate();
+      delay(0.3);
+      return out({ titulo: seguro(() => w.activeTab.title(), a.proceso) });
     }
     case "activar": {
       const p = proc(a.pid);
@@ -203,13 +221,18 @@ function run(argv) {
         $.CGEventPost(0, ab); $.CGEventPost(0, ar);
         delay(0.07);
       }
-      delay(0.5);
+      delay(0.05);
       return out({});
     }
     case "teclear": {
       const p = proc(a.pid);
       alFrente(p);
-      pegar(String(a.texto || ""));
+      const t = String(a.texto || "");
+      // Textos cortos: pulsaciones de teclado reales (sirven en desplegables, que no aceptan pegar). Largos: pegar.
+      if (t.length <= 80 && /^[\x20-\x7e]*$/.test(t)) {
+        se.keystroke(t);
+        delay(0.05);
+      } else pegar(t);
       return out({});
     }
     case "tecla": {
@@ -218,7 +241,7 @@ function run(argv) {
       const op = a.mods && a.mods.length ? { using: a.mods } : {};
       if (a.codigo != null) se.keyCode(a.codigo, op);
       else se.keystroke(a.caracter, op);
-      delay(0.4);
+      delay(0.05);
       return out({});
     }
   }
@@ -288,8 +311,18 @@ class EjecutorMac {
   }
 
   // Si tras una acción hay otro programa delante (un diálogo de otra app), pasa a ser el de trabajo
+  // pid del programa de delante en ~20 ms (lsappinfo), sin arrancar AppleScript
+  pidFrontal() {
+    return new Promise((ok) => execFile("lsappinfo", ["front"], { timeout: 2000 }, (e, asn) => {
+      if (e || !String(asn).trim()) return ok(0);
+      execFile("lsappinfo", ["info", "-only", "pid", String(asn).trim()], { timeout: 2000 }, (e2, o) => ok(Number((String(o || "").match(/=\s*(\d+)/) || [])[1]) || 0));
+    }));
+  }
+
   async seguirFoco() {
     try {
+      const rapido = await this.pidFrontal();
+      if (rapido && (rapido === this.objetivo || rapido === this.propio)) return "";
       const f = await this.frontal();
       if (f.pid && f.pid !== this.propio && f.pid !== this.objetivo) {
         this.objetivo = f.pid;
@@ -311,11 +344,26 @@ class EjecutorMac {
         const r = await this.jxa({ accion: "listar", propio: this.propio });
         const v = r.ventanas || [];
         if (!v.length) return { salida: "No hay ventanas abiertas. Usa abrir_programa." };
-        const lin = v.map((x) => `id=${x.pid * 100 + Math.min(x.wi, 99)} · ${x.titulo} · [${x.proceso}]${x.pid === this.objetivo && x.wi === 0 ? "  ← ventana de trabajo" : ""}`);
+        this.pestanas = new Map();
+        const lin = v.map((x) => {
+          if (x.pestana) {
+            const id = 1e10 + x.pid * 1e4 + Math.min(x.wi, 99) * 100 + Math.min(x.ti, 99);
+            this.pestanas.set(id, x);
+            return `id=${id} ·   pestaña «${x.titulo}» ${String(x.url || "").slice(0, 80)} · [${x.proceso}]`;
+          }
+          return `id=${x.pid * 100 + Math.min(x.wi, 99)} · ${x.titulo} · [${x.proceso}]${x.pid === this.objetivo && x.wi === 0 ? "  ← ventana de trabajo" : ""}`;
+        });
         return { salida: "Ventanas abiertas:\n" + lin.join("\n") };
       }
       case "activar_ventana": {
         const id = Number(a.id);
+        if (id >= 1e10) {
+          const t = this.pestanas?.get(id);
+          if (!t) throw new Error("Esa pestaña ya no está: vuelve a llamar a listar_ventanas.");
+          const r = await this.jxa({ accion: "activar_pestana", proceso: t.proceso, wi: t.wi, ti: t.ti });
+          this.objetivo = t.pid;
+          return { salida: `Ventana de trabajo: pestaña «${r.titulo}» de ${t.proceso}. Léela con leer_ventana.` };
+        }
         const pid = Math.floor(id / 100), wi = id % 100;
         const r = await this.jxa({ accion: "activar", pid, wi });
         this.objetivo = pid;
@@ -439,7 +487,21 @@ class EjecutorMac {
         const b = await this.jxa({ accion: "bounds", pid });
         const fichero = require("path").join(require("os").tmpdir(), `droprag-captura-${Date.now()}.jpg`);
         const ejecutar = (cmd, args) => new Promise((ok, ko) => execFile(cmd, args, { timeout: 20000 }, (err) => (err ? ko(err) : ok())));
-        await ejecutar("screencapture", ["-x", "-t", "jpg", "-R", `${b.pos[0]},${b.pos[1]},${b.tam[0]},${b.tam[1]}`, fichero]);
+        // ⏱️ PANTALLA QUIETA: fotos seguidas hasta que dos salen iguales (máx. 1,5 s). Ni se mira antes de que
+        // se redibuje (el agente se confundiría) ni se espera de más con pausas fijas.
+        const fs0 = require("fs");
+        const region = `${b.pos[0]},${b.pos[1]},${b.tam[0]},${b.tam[1]}`;
+        const t0 = Date.now();
+        await new Promise((r) => setTimeout(r, 120));
+        let antes = null;
+        for (;;) {
+          await ejecutar("screencapture", ["-x", "-t", "jpg", "-R", region, fichero]);
+          const ahora = fs0.readFileSync(fichero);
+          if ((antes && antes.equals(ahora)) || Date.now() - t0 > 1500) break;
+          antes = ahora;
+          await new Promise((r) => setTimeout(r, 90));
+        }
+        this.ultimaEspera = Date.now() - t0;
         await ejecutar("sips", ["-Z", "1600", fichero]).catch(() => {});
         // Tamaño real de la imagen para convertir sus coordenadas en puntos de pantalla (clic_posicion)
         const dims = await new Promise((ok) => execFile("sips", ["-g", "pixelWidth", "-g", "pixelHeight", fichero], (e, so) => ok(String(so || ""))));

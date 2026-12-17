@@ -536,3 +536,8 @@ button.icono{position:relative}
 
 /* Versión de la app, discreta abajo a la derecha */
 .version-app { position: fixed; right: 10px; bottom: 4px; font-size: 10px; opacity: .45; pointer-events: none; z-index: 5; }
+
+/* ⚡ Modo directo */
+#directo{font-size:16px;line-height:1}
+#directo.activo{background:#facc15;color:#111;box-shadow:0 0 0 2px rgba(250,204,21,.35)}
+.msg.directo-hecho{opacity:.8;font-size:12.5px}
