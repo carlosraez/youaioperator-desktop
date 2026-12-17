@@ -214,7 +214,7 @@ NORMAS (no te las saltes nunca):
 - No borres nada, no cambies configuraciones, no toques otras empresas ni otros programas.
 - Si Aplifisa pide usuario o contraseña, o sale algo que no esperas (un error, un aviso raro, una ventana desconocida), PARA y pregunta con preguntar_usuario contando qué ves. No improvises.
 - Al terminar, contesta en una o dos frases qué has hecho y qué ha salido.`;
-  const abrir = (e) => `Abre Aplifisa Contabilidad si no está abierta (acceso directo «Pcont» del escritorio → Contabilidad). Elige la empresa con Utilidades › Seleccionar Empresa Activa: código ${e.codigo} (${e.nombre}).`;
+  const abrir = (e) => `Mira primero si Aplifisa ya está abierto: puede estar MINIMIZADO como una barrita pequeña encima de la barra de tareas, o en la barra de tareas; si lo está, ábrelo desde ahí y maximízalo. Solo si no está abierto, ábrelo con el acceso directo «Pcont» del escritorio → Contabilidad. Si sale «Ya existe una instancia», pulsa Aceptar y busca la ventana que ya estaba abierta. Elige la empresa con Utilidades › Seleccionar Empresa Activa: código ${e.codigo} (${e.nombre}).`;
   function tareaExportar(g, e, motivo, anio) {
     const archivo = `${e.codigo} - ${limpioNombre(e.nombre)} - ${e.programa || "contabilidad"}.xml`;
     return {
