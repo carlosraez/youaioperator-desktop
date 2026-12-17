@@ -21,6 +21,7 @@ public static class W32 {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
@@ -431,6 +432,15 @@ function Clic($ref, [bool]$doble) {
 }
 
 # Clic en una posición de la última captura (para programas que no nombran sus botones)
+function Estado-Clic([IntPtr]$h) {
+  $r = New-Object W32+RECT
+  if (-not [W32]::GetWindowRect($h, [ref]$r)) { throw "Ventana no disponible. Vuelve a capturar." }
+  $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $frente = [W32]::GetForegroundWindow()
+  $menu = [Emergentes]::Hay($h)
+  return "$frente|$menu|$mon|$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
+}
+
 function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
   $c = $script:Captura
   if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen." }
@@ -442,12 +452,15 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
     $sx = $m.sx; $sy = $m.sy; $x = "M$marca"; $y = $m.texto
   } else {
     $px = [double]$x; $py = [double]$y
-    if ($px -lt 0 -or $py -lt 0 -or $px -gt $c.w -or $py -gt $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
+    if ($px -lt 0 -or $py -lt 0 -or $px -ge $c.w -or $py -ge $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
     $sx = [int]($c.x + $px / $c.k); $sy = [int]($c.y + $py / $c.k)
   }
   Comprobar-Permisos $c.h
-  Activar $c.h
-  [W32]::SetCursorPos($sx, $sy) | Out-Null
+  if ($c.pantalla) {
+    if ($c.usada -or (Estado-Clic $c.h) -ne $c.estado) { throw "Captura desactualizada. Vuelve a capturar antes del clic." }
+    $c.usada = $true
+  } else { Activar $c.h }
+  if (-not [W32]::SetCursorPos($sx, $sy)) { throw "Windows no pudo colocar el cursor. Vuelve a capturar." }
   Start-Sleep -Milliseconds 80
   # ¿Qué hay de verdad bajo el ratón? Si otra ventana tapa el punto, no se hace clic a ciegas
   $pt = New-Object W32+POINT; $pt.X = $sx; $pt.Y = $sy
@@ -457,12 +470,20 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
     [W32]::GetWindowThreadProcessId($debajo, [ref]$pidA) | Out-Null
     [W32]::GetWindowThreadProcessId($c.h, [ref]$pidB) | Out-Null
     if ($pidA -ne $pidB) {
+      if ($c.pantalla) { throw "Otra aplicación cubre el punto. Vuelve a capturar." }
       Activar $c.h
       Start-Sleep -Milliseconds 150
       $debajo = [W32]::GetAncestor([W32]::WindowFromPoint($pt), 2)
       [W32]::GetWindowThreadProcessId($debajo, [ref]$pidA) | Out-Null
       if ($pidA -ne $pidB) { throw "En ese punto hay otra ventana encima («$(Nombre-Ventana $debajo)»), no la de trabajo. Activa la ventana correcta con activar_ventana o maximízala y vuelve a mirar con ver_pantalla." }
     }
+  }
+  if ($c.pantalla -and ($debajo -eq [IntPtr]::Zero -or (Estado-Clic $c.h) -ne $c.estado)) {
+    throw "Cambió la ventana o el menú. Vuelve a capturar."
+  }
+  $cursor = New-Object W32+POINT
+  if (-not [W32]::GetCursorPos([ref]$cursor) -or $cursor.X -ne $sx -or $cursor.Y -ne $sy) {
+    throw "El cursor se desplazó. Clic cancelado. Vuelve a capturar."
   }
   $abajo = if ($derecho) { 0x8 } else { 0x2 }; $arriba = if ($derecho) { 0x10 } else { 0x4 }
   $veces = if ($doble) { 2 } else { 1 }
@@ -930,6 +951,7 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
   # Si hay un menú abierto no se toca nada (traer la ventana delante lo cerraría)
   if (-not $emergente) { try { Activar $h; Start-Sleep -Milliseconds 250 } catch {} }
   $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $estado = Estado-Clic $h
   $bmp = New-Object System.Drawing.Bitmap $mon.Width, $mon.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen($mon.Left, $mon.Top, 0, 0, $bmp.Size)
@@ -952,7 +974,7 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
     for ($gy = 100; $gy -lt $bmp.Height; $gy += 100) { $gr.DrawLine($lapiz, 0, $gy, $bmp.Width, $gy); $gr.DrawString("$gy", $fuente, $pincel, 2, $gy + 2); $gr.DrawString("$gy", $fuente, $pincel, $bmp.Width - 34, $gy + 2) }
     $gr.Dispose(); $lapiz.Dispose(); $fuente.Dispose(); $pincel.Dispose()
   } catch {}
-  $script:Captura = @{ h = $h; x = $mon.Left; y = $mon.Top; k = $k; w = $bmp.Width; al = $bmp.Height; pantalla = $true }
+  $script:Captura = @{ h = $h; x = $mon.Left; y = $mon.Top; k = $k; w = $bmp.Width; al = $bmp.Height; pantalla = $true; estado = $estado; usada = $false }
   $script:Marcas = @{}
   $nombreV = Nombre-Ventana $h
   $img = A-Jpeg $bmp; $bmp.Dispose()
