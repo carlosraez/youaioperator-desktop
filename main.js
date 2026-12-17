@@ -460,7 +460,9 @@ const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 // sueltes el ratón. El usuario recupera el control con «Parar».
 let borde = null;
 let bandeja = null;
+let controlActivo = false; // trabajando con control total (aunque en Windows no se pinte el marco)
 function mostrarBorde(si) {
+  controlActivo = !!si;
   // Windows: el marco a pantalla completa salia NEGRO y tapaba todo (tambien las capturas de la IA)
   if (process.platform === "win32") si = false;
   if (si) {
@@ -530,7 +532,7 @@ ipcMain.handle("control-total", (_e, v) => { if (typeof v === "boolean") control
 let detenido = false;
 ipcMain.handle("parar", (_e, v) => { detenido = v !== false; return detenido; });
 async function esperarOrdenadorLibre() {
-  if (borde && !borde.isDestroyed()) return; // con control total no se espera: trabaja seguido
+  if (controlActivo || (borde && !borde.isDestroyed())) return; // con control total no se espera: trabaja seguido
   let avisado = false;
   const inicio = Date.now();
   for (;;) {
