@@ -70,29 +70,16 @@ jobs:
       - run: npx electron-builder ${{ matrix.destino }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-      - uses: actions/upload-artifact@v4
-        with:
-          name: instaladores-${{ matrix.nombre }}
-          if-no-files-found: error
-          path: |
-            dist/*.exe
-            dist/*.dmg
-            dist/*.blockmap
-            dist/*.yml
-
-  publicar:
-    needs: instaladores
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: archivos
-          merge-multiple: true
-      - run: ls -la archivos
+      # Cada sistema publica SUS archivos en cuanto los tiene: Windows no espera a que GitHub encuentre un Mac libre
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           body: YouAI Operator ${{ github.ref_name }}
           make_latest: true
-          files: archivos/*
+          fail_on_unmatched_files: false
+          files: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.blockmap
+            dist/*.yml
