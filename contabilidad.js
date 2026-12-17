@@ -257,8 +257,19 @@ NORMAS (no te las saltes nunca):
     log.log?.(`🤖 aplifisa: tarea en cola · ${t.regla}`);
   }
   const ocupadoCon = (pred) => [...enCurso.values()].some(pred);
+  // 🔒 Candado: el robot solo toca las empresas de «empresas-permitidas.txt» (códigos de Aplifisa, uno por línea, o TODAS).
+  // Si el archivo no existe, SOLO la 999 (empresa de pruebas). Las demás órdenes se quedan esperando y el panel lo dice.
+  function permitida(codigo) {
+    let t = "";
+    try { t = fs.readFileSync(path.join(os.homedir(), "Documents", "YouAI Aplifisa", "empresas-permitidas.txt"), "utf8"); } catch { t = "999"; }
+    const l = t.split(/[\r\n,;]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+    return l.includes("TODAS") || l.includes(String(codigo || "").trim().toUpperCase());
+  }
+  const avisadas = new Set();
   async function planificar(gestoria, r) {
     if (!r) return;
+    const fuera = (o) => { if (permitida(o.codigo)) return false; const k = `${o.nif}|${o.desde || o.id}`; if (!avisadas.has(k)) { avisadas.add(k); estadoPanel(gestoria, o.nif, "exportar", "error", "El robot todavía no tiene permiso para esta empresa (solo hace la 999 mientras probamos). Pasadla como siempre."); } return true; };
+    r = { ...r, ordenes: r.ordenes.filter((o) => !fuera(o)), importar: r.importar.filter((i) => !fuera(i)) };
     // Lo que lleva más de 2 h sin acabar se suelta (el panel ya lo enseña como parado)
     for (const [k, v] of enCurso) if (Date.now() - v.desde > 2 * 3600e3) enCurso.delete(k);
     // 2) Importar lo que el panel ha dejado listo
