@@ -1,0 +1,61 @@
+{
+  "nombre": "Aplifisa · exportar e importar (grabada por Claude el 18-12-2026 en Serragest, empresa 999)",
+  "pantalla": "1920x1080, Contabilidad MAXIMIZADA en (0,0). Coordenadas x,y en píxeles reales de pantalla; 'rel' = fracción de la pantalla (vale para otra resolución si la ventana está maximizada).",
+  "reglas": [
+    "Aplifisa SIEMPRE se abre desde el acceso directo del Escritorio «Pcont - Acceso directo» (V:\\Pcont.exe). Si se abre desde \\\\contaserver\\aplifisa sale «La aplicación debe iniciarse desde una unidad de red» al iniciar Contabilidad: Aceptar, Panel de Control › Salir y abrirlo otra vez desde el acceso directo.",
+    "Si al abrir sale «Ya existe una instancia del Panel de Control»: Aceptar y usar la que ya está (si no arranca Contabilidad, Salir y reabrir como arriba).",
+    "En los cuadros Abrir / Guardar como: SIEMPRE Ctrl+A y luego escribir la RUTA COMPLETA y Enter. Nunca navegar por carpetas, nunca triple clic (no selecciona y se pega el texto).",
+    "Las configuraciones de importación NO están en V:\\contcs\\configs\\excel\\facturas: están en C:\\Users\\serragest\\Documents\\YouAI Aplifisa\\configs\\ (COMPRAS|VENTAS YOUAI 8|9.XML). Cargar siempre por ruta completa.",
+    "En la vista previa el foco está en «Baja <Supr>»: NO pulsar Enter ni Supr ahí. Cerrar con clic en «Cerrar <Esc>»."
+  ],
+  "pasos": {
+    "abrir": [
+      {"accion": "doble_clic", "donde": "Escritorio · «Pcont - Acceso directo»", "x": 142, "y": 402, "espera_s": 10, "comprobar": "ventana «Identificación de usuario» o «Panel de Control»"},
+      {"si": "Identificación de usuario", "accion": "clic", "donde": "Acceder (usuario «Usuario», sin contraseña)", "x": 1178, "y": 791, "espera_s": 8},
+      {"accion": "clic", "donde": "Panel de Control · icono Contabilidad", "x": 102, "y": 270, "rel": [0.0529, 0.2503]},
+      {"accion": "clic", "donde": "Iniciar aplicación ▶", "x": 138, "y": 850, "rel": [0.0721, 0.7875], "espera_s": 25, "comprobar": "título de ventana empieza por «CONTABILIDAD»"}
+    ],
+    "seleccionar_empresa": [
+      {"accion": "clic", "donde": "menú Utilidades", "x": 365, "y": 32, "rel": [0.1902, 0.0293]},
+      {"accion": "clic", "donde": "Seleccionar Empresa Activa", "x": 437, "y": 359, "rel": [0.2273, 0.3321], "espera_s": 2, "comprobar": "ventana «Selección de Empresa»"},
+      {"accion": "clic", "donde": "buscador (F2) BÚSQUEDA - FILTRO", "x": 653, "y": 167, "rel": [0.34, 0.155]},
+      {"accion": "escribir", "texto": "[NOMBRE DE LA EMPRESA o parte]", "espera_s": 2, "comprobar": "«Nº de Emp. listadas: 1» y Código = [CÓDIGO]"},
+      {"accion": "clic", "donde": "Seleccionar", "x": 550, "y": 752, "rel": [0.2864, 0.696], "espera_s": 3, "comprobar": "barra naranja: «Empresa: [CÓDIGO]  [NOMBRE]» y ejercicio"}
+    ],
+    "exportar": [
+      {"accion": "clic", "donde": "menú Utilidades", "x": 365, "y": 32},
+      {"accion": "clic", "donde": "Traspaso de Datos ▸", "x": 413, "y": 121, "rel": [0.215, 0.1123]},
+      {"accion": "clic", "donde": "Exportar a Fichero XML", "x": 735, "y": 171, "rel": [0.3826, 0.1587], "espera_s": 2, "comprobar": "ventana «Exportación de datos» (fechas 01/01 a 31/12 ya puestas)"},
+      {"accion": "clic", "donde": "Exportar", "x": 802, "y": 671, "rel": [0.4176, 0.6215], "espera_s": 3, "comprobar": "cuadro «Guardar como» con Nombre seleccionado"},
+      {"accion": "tecla", "texto": "ctrl+a"},
+      {"accion": "escribir", "texto": "C:\\Users\\serragest\\Documents\\YouAI Aplifisa\\exportaciones\\[CÓDIGO] - [NOMBRE] - contabilidad.xml"},
+      {"accion": "tecla", "texto": "enter", "espera_s": 4, "nota": "si pregunta si reemplazar: Sí"},
+      {"accion": "comprobar", "que": "aviso «Exportación finalizada.»"},
+      {"accion": "tecla", "texto": "enter", "donde": "Aceptar del aviso (la ventana de exportación se cierra sola)"},
+      {"accion": "comprobar_fichero", "ruta": "exportaciones\\[CÓDIGO] - [NOMBRE] - contabilidad.xml", "que": "existe y se acaba de modificar"}
+    ],
+    "importar": [
+      {"accion": "clic", "donde": "menú Asientos", "x": 87, "y": 32, "rel": [0.0453, 0.0293]},
+      {"accion": "clic", "donde": "Captura Masiva de Asientos ▸", "x": 161, "y": 237, "rel": [0.0838, 0.2198]},
+      {"accion": "clic", "donde": "Importación desde Excel ▸", "x": 356, "y": 237, "rel": [0.1854, 0.2198]},
+      {"accion": "clic", "donde": "Libro de Facturas", "x": 638, "y": 260, "rel": [0.3324, 0.2405], "espera_s": 3, "comprobar": "pantalla «Importación de Libro de Facturas»"},
+      {"accion": "clic", "donde": "Leer Configuración", "x": 770, "y": 189, "rel": [0.4011, 0.1746], "espera_s": 2},
+      {"accion": "tecla", "texto": "ctrl+a"},
+      {"accion": "escribir", "texto": "C:\\Users\\serragest\\Documents\\YouAI Aplifisa\\configs\\[COMPRAS|VENTAS] YOUAI [DÍGITOS].XML"},
+      {"accion": "tecla", "texto": "enter", "espera_s": 2, "comprobar": "Subc. de Compras/Ventas relleno y Fecha Expedición = A"},
+      {"accion": "clic", "donde": "Ruta del Fichero", "x": 498, "y": 189, "rel": [0.2596, 0.1746], "espera_s": 2},
+      {"accion": "tecla", "texto": "ctrl+a"},
+      {"accion": "escribir", "texto": "C:\\Users\\serragest\\Documents\\YouAI Aplifisa\\importar\\[FICHERO].xlsx"},
+      {"accion": "tecla", "texto": "enter", "espera_s": 2, "comprobar": "la ruta sale en rojo bajo los botones"},
+      {"accion": "clic", "donde": "Importar (abre la VISTA PREVIA, todavía no graba)", "x": 737, "y": 881, "rel": [0.3839, 0.8156], "espera_s": 4},
+      {"accion": "leer", "que": "cabecera azul: Revisar N · Correctos N · Duplicados N · Con Errores N"},
+      {"si": "Revisar > 0 o Con Errores > 0", "accion": "clic", "donde": "Cerrar <Esc>", "x": 1385, "y": 844, "rel": [0.7212, 0.7814], "luego": "«¿Desea salir de la importación de asientos?» → Sí (x 992, y 595); Salir (x 1180, y 881); mover fichero a importar\\error"},
+      {"si": "Correctos > 0 y Revisar = 0 y Con Errores = 0", "accion": "clic", "donde": "Importar de la vista previa", "x": 1172, "y": 844, "rel": [0.6104, 0.7814], "nota": "PASO SIN GRABAR TODAVÍA: hoy solo había Duplicados. Lo que salga después (confirmación) hay que verlo la primera vez; mover fichero a importar\\hechos"},
+      {"si": "Correctos = 0 (todo Duplicados)", "accion": "igual que «Revisar > 0» pero mover a importar\\hechos: ya estaban"}
+    ]
+  },
+  "prueba_18_12": {
+    "exportar_999": "OK · 36.875 bytes en exportaciones\\999 - EMPRESA DE PRUEBAS - contabilidad.xml",
+    "importar_999": "vista previa OK con «COMPRAS YOUAI - prueba 999.xlsx»: Revisar 0 · Correctos 0 · Duplicados 2 · Con Errores 0. Cerrado sin grabar."
+  }
+}

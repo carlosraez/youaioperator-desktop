@@ -330,4 +330,11 @@ async function muestraGrabacion(conImagen) {
   try { return await ejecutor.enviar("muestra", { imagen: !!conImagen }, 20000); } catch { return null; }
 }
 
-module.exports = { iniciar, iniciarPuente, navegadorConectado, finTarea, ejecutarAccion, cerrar, riesgo, muestraGrabacion };
+// 📼 Recetas grabadas (Aplifisa): pasos fijos sin IA, directos al ejecutor de Windows
+async function receta(accion, a = {}, ms = 30000) {
+  if (!ejecutor) throw new Error("El ejecutor de Windows no está activo.");
+  if (!/^receta_/.test(accion)) throw new Error("Solo acciones de receta.");
+  return ejecutor.enviar(accion, a, ms);
+}
+
+module.exports = { iniciar, iniciarPuente, navegadorConectado, finTarea, ejecutarAccion, cerrar, riesgo, muestraGrabacion, receta };

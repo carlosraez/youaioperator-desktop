@@ -14,7 +14,10 @@ const EXT = /\.(pdf|jpe?g|png|webp|xml)$/i;
 const PENDIENTES = "Facturas pendientes de contabilizar"; // carpeta única donde se dejan las que llegan por correo, Drive o WhatsApp
 const limpio = (t) => String(t || "").replace(/[<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Sin nombre";
 
-function iniciar({ tokenApp, userData, log = console, encolar = null }) {
+function iniciar({ tokenApp, userData, log = console, encolar = null, receta = null }) {
+  // 📼 En Windows, Aplifisa se hace con la RECETA GRABADA (sin IA, pasos fijos comprobados). La IA solo si no hay receta.
+  const guion = receta && process.platform === "win32" && !process.env.YOUAI_SIN_RECETA ? require("./aplifisa-receta").crear(receta, log) : null;
+  let colaGuion = Promise.resolve();
   // 🤖 Tareas de Aplifisa que el operador hace solo cuando la gestoría pulsa ▶️ en el panel (ver «ÓRDENES DEL PANEL» abajo)
   const enCurso = new Map();   // clave → { id, tipo, gestoria, nif, desde }
   const nifDeExp = {};         // id de la exportación del panel → NIF de la empresa
@@ -260,13 +263,44 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
     } catch {}
   }
   function poner(clave, t, extra) {
-    if (!encolar) return;
     const id = "apl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
     if (terminadas.has(clave)) return;
+    const conGuion = guion && (extra.tipo === "exportar" || (extra.ficheros || []).every((f) => /\.xlsx$/i.test(f)));
+    if (conGuion) {
+      enCurso.set(clave, { id, desde: Date.now(), ...extra });
+      estadoPanel(extra.gestoria, extra.nif, extra.tipo, "en cola", t.regla);
+      log.log?.(`📼 aplifisa: en cola (receta) · ${t.regla}`);
+      colaGuion = colaGuion.then(() => correrGuion(id, extra)).catch((e) => log.warn?.("📼 aplifisa:", e.message));
+      return;
+    }
+    if (!encolar) return;
     enCurso.set(clave, { id, desde: Date.now(), ...extra });
     encolar({ id, reglaId: "aplifisa", regla: t.regla, instrucciones: t.instrucciones, motivo: t.motivo });
     estadoPanel(extra.gestoria, extra.nif, extra.tipo, "en cola", t.regla);
     log.log?.(`🤖 aplifisa: tarea en cola · ${t.regla}`);
+  }
+  // 📼 Hace la tarea con la receta y lo cuenta al panel igual que si fuera el operador (anotado)
+  async function correrGuion(id, v) {
+    anotado({ id, estado: "trabajando" });
+    try {
+      if (v.tipo === "exportar") {
+        const m = await guion.exportar({ codigo: v.codigo, nombre: v.nombre, archivo: v.archivo, anio: v.anio });
+        return anotado({ id, estado: "hecho", resumen: m });
+      }
+      const msgs = []; let todoOk = true;
+      for (const f of v.ficheros || []) {
+        const res = await guion.importar({ codigo: v.codigo, nombre: v.nombre, fichero: f, dImp: v.dImp });
+        const dest = path.join(v.dImp, res.ok ? "hechos" : "error");
+        fs.mkdirSync(dest, { recursive: true });
+        fs.writeFileSync(path.join(dest, f.replace(/\.xlsx$/i, ".txt")), res.mensaje);
+        fs.renameSync(path.join(v.dImp, f), path.join(dest, f));
+        msgs.push(res.mensaje); if (!res.ok) todoOk = false;
+      }
+      anotado({ id, estado: todoOk ? "hecho" : "error", resumen: msgs.join(" ") });
+    } catch (e) {
+      log.warn?.("📼 aplifisa:", e.message);
+      anotado({ id, estado: "error", resumen: `El robot se ha parado en «${e.paso || guion.paso()}» y no ha tocado nada más: ${String(e.message || e).replace(/^[^:]+:\s*/, "")}` });
+    }
   }
   const ocupadoCon = (pred) => [...enCurso.values()].some(pred);
   // 🔒 Candado: el robot solo toca las empresas de «empresas-permitidas.txt» (códigos de Aplifisa, uno por línea, o TODAS).
@@ -290,7 +324,7 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
       const fich = sueltos.filter((x) => x.replace(/\.(xml|xlsx)$/i, "").split(" - ").pop() === i.id);
       if (!fich.length || enCurso.has("imp:" + i.id)) continue;
       nifDeExp[i.id] = i.nif;
-      poner("imp:" + i.id, tareaImportar(i, fich, r.dImp), { tipo: "importar", gestoria, nif: i.nif, expId: i.id, ficheros: fich, dImp: r.dImp });
+      poner("imp:" + i.id, tareaImportar(i, fich, r.dImp), { tipo: "importar", gestoria, nif: i.nif, codigo: i.codigo, nombre: i.nombre, expId: i.id, ficheros: fich, dImp: r.dImp });
     }
     // 3) Confirmar lo importado (volver a exportar)
     for (const c of porConfirmar.splice(0)) {
@@ -298,14 +332,14 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
       const nif = nifDeExp[c.id] || e.nif || null;
       if (ocupadoCon((v) => v.tipo === "exportar" && v.codigo === c.codigo && Date.now() - v.desde < 3600e3 && !terminadas.has([...enCurso].find(([, x]) => x === v)?.[0]))) { porConfirmar.push(c); continue; } // espera a la otra exportación
       const t = tareaExportar(gestoria, e, "Comprobar en Aplifisa lo que se acaba de meter");
-      poner("conf:" + c.id, { ...t, regla: `Aplifisa · comprobar ${e.nombre}` }, { tipo: "exportar", gestoria, nif, codigo: c.codigo, archivo: t.archivo });
+      poner("conf:" + c.id, { ...t, regla: `Aplifisa · comprobar ${e.nombre}` }, { tipo: "exportar", gestoria, nif, codigo: c.codigo, nombre: e.nombre || c.nombre, archivo: t.archivo });
     }
     // 1) Órdenes nuevas (▶️): exportar, salvo que esa empresa ya tenga algo en marcha
     for (const o of r.ordenes) {
       const clave = `exp:${o.nif}|${o.desde}`;
       if (!o.codigo || enCurso.has(clave) || ocupadoCon((v) => v.nif === o.nif)) continue;
       const t = tareaExportar(gestoria, o, `Orden del panel (${new Date(o.desde).toLocaleString("es-ES")})`, o.anio);
-      poner(clave, t, { tipo: "exportar", gestoria, nif: o.nif, codigo: o.codigo, archivo: t.archivo });
+      poner(clave, t, { tipo: "exportar", gestoria, nif: o.nif, codigo: o.codigo, nombre: o.nombre, anio: o.anio, archivo: t.archivo });
     }
   }
   // Cuando el operador apunta cómo va una tarea, se cuenta en el panel y se comprueba que hizo lo que tocaba
@@ -335,7 +369,7 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
   // Cada minuto: subir/bajar ficheros de Aplifisa y poner las tareas que toquen (barato: sin IA)
   let gestorias = [], ocupadoApl = false;
   async function rapido() {
-    if (ocupadoApl || !encolar) return;
+    if (ocupadoApl || (!encolar && !guion)) return;
     ocupadoApl = true;
     try {
       if (!gestorias.length) {

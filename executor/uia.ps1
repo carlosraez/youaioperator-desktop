@@ -1330,6 +1330,128 @@ function Muestra([bool]$conImagen) {
   return $res
 }
 
+
+# ── 📼 RECETAS GRABADAS (Aplifisa) ────────────────────────────────────────────
+# Pasos fijos, sin IA: clic en un punto RELATIVO del monitor (la ventana va maximizada), comprobando
+# antes que debajo está el programa correcto y, si se pide, que el OCR lee la palabra esperada.
+function Receta-Quitar-Acentos([string]$t) {
+  $n = $t.Normalize([Text.NormalizationForm]::FormD)
+  return (($n.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' }) -join '').ToLower()
+}
+function Receta-Proceso([IntPtr]$h) { try { return (Get-Process -Id ([VentanasRapidas]::Proceso($h))).ProcessName } catch { return "" } }
+function Receta-Ventanas([string]$proc) {
+  $l = @()
+  foreach ($h in [VentanasRapidas]::Visibles()) {
+    if ($h -eq $propia) { continue }
+    $p = Receta-Proceso $h
+    if ($p -match $proc) { $l += @{ h = $h; titulo = [VentanasRapidas]::Titulo($h); proceso = $p } }
+  }
+  return $l
+}
+function Receta-Ventana([string]$proc, [string]$titulo, [int]$ms, [bool]$maximizar) {
+  $fin = (Get-Date).AddMilliseconds([Math]::Max(500, $ms))
+  do {
+    foreach ($v in (Receta-Ventanas $proc)) {
+      if ($v.titulo -match $titulo) {
+        $script:objetivo = $v.h
+        if ($maximizar) { [W32]::ShowWindow($v.h, 3) | Out-Null; Start-Sleep -Milliseconds 300 }
+        Activar $v.h
+        return @{ salida = "Ventana «$($v.titulo)»."; titulo = $v.titulo }
+      }
+    }
+    Start-Sleep -Milliseconds 400
+  } while ((Get-Date) -lt $fin)
+  $hay = (Receta-Ventanas $proc | ForEach-Object { "«$($_.titulo)»" }) -join ", "
+  throw "RECETA: no aparece la ventana /$titulo/. Abiertas de [$proc]: $hay"
+}
+function Receta-Foto([double]$fx1, [double]$fy1, [double]$fx2, [double]$fy2) {
+  $mon = [System.Windows.Forms.Screen]::FromHandle((Objetivo)).Bounds
+  $x1 = [int]($mon.Left + $fx1 * $mon.Width); $y1 = [int]($mon.Top + $fy1 * $mon.Height)
+  $w = [Math]::Max(8, [int](($fx2 - $fx1) * $mon.Width)); $hh = [Math]::Max(8, [int](($fy2 - $fy1) * $mon.Height))
+  $bmp = New-Object System.Drawing.Bitmap $w, $hh
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($x1, $y1, 0, 0, $bmp.Size); $g.Dispose()
+  return @{ bmp = $bmp; x = $x1; y = $y1 }
+}
+function Receta-Leer([double]$fx1, [double]$fy1, [double]$fx2, [double]$fy2) {
+  $f = Receta-Foto $fx1 $fy1 $fx2 $fy2
+  $t = @(Leer-Texto-Imagen $f.bmp)
+  $f.bmp.Dispose()
+  return @{ salida = (($t | ForEach-Object { $_.texto }) -join " | "); trozos = @($t | ForEach-Object { @{ texto = $_.texto; x = [int]($f.x + $_.x + $_.w / 2); y = [int]($f.y + $_.y + $_.h / 2) } }) }
+}
+function Receta-Pulsar([int]$sx, [int]$sy, [string]$proc, [bool]$doble) {
+  if (-not [W32]::SetCursorPos($sx, $sy)) { throw "RECETA: no se pudo mover el ratón." }
+  Start-Sleep -Milliseconds 120
+  $pt = New-Object W32+POINT; $pt.X = $sx; $pt.Y = $sy
+  $debajo = [W32]::GetAncestor([W32]::WindowFromPoint($pt), 2)
+  $p = Receta-Proceso $debajo
+  if ($proc -and $p -notmatch $proc) { throw "RECETA: en ($sx,$sy) está «$([VentanasRapidas]::Titulo($debajo))» [$p], no el programa [$proc]. No pulso." }
+  $veces = if ($doble) { 2 } else { 1 }
+  for ($i = 0; $i -lt $veces; $i++) { [W32]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); [W32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 70 }
+  Start-Sleep -Milliseconds 250
+}
+# Clic en (fx, fy) del monitor. Con «texto»: antes, el OCR de una franja alrededor del punto tiene que leerlo.
+function Receta-Clic($a) {
+  $h = Objetivo
+  $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $sx = [int]($mon.Left + [double]$a.fx * $mon.Width); $sy = [int]($mon.Top + [double]$a.fy * $mon.Height)
+  $leido = ""
+  if ($a.texto) {
+    $ancho = if ($a.ancho) { [double]$a.ancho } else { 0.09 }
+    $l = Receta-Leer ([double]$a.fx - $ancho / 2) ([double]$a.fy - 0.014) ([double]$a.fx + $ancho / 2) ([double]$a.fy + 0.014)
+    $leido = $l.salida
+    $quiero = Receta-Quitar-Acentos ([string]$a.texto)
+    if ($leido -and -not (Receta-Quitar-Acentos $leido).Contains($quiero)) { throw "RECETA: esperaba «$($a.texto)» en ese punto y leo «$leido». No pulso." }
+  }
+  Receta-Pulsar $sx $sy ([string]$a.proceso) ([bool]$a.doble)
+  return @{ salida = "Clic en «$($a.texto)» ($sx,$sy)" + $(if ($leido) { " · OCR: $leido" } else { "" }) }
+}
+# Clic en una palabra que el OCR encuentre dentro de la ventana activa (botones Sí/Aceptar de avisos que cambian de sitio)
+function Receta-Clic-Texto($a) {
+  $h = Objetivo
+  $rc = New-Object W32+RECT; [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+  $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $l = Receta-Leer (($rc.Left - $mon.Left) / $mon.Width) (($rc.Top - $mon.Top) / $mon.Height) (($rc.Right - $mon.Left) / $mon.Width) (($rc.Bottom - $mon.Top) / $mon.Height)
+  $quiero = Receta-Quitar-Acentos ([string]$a.texto)
+  $t = @($l.trozos | Where-Object { (Receta-Quitar-Acentos $_.texto).Trim() -eq $quiero })
+  if ($t.Count -ne 1) { throw "RECETA: busco el botón «$($a.texto)» y no lo encuentro claro ($($t.Count)). Leo: $($l.salida)" }
+  Receta-Pulsar $t[0].x $t[0].y ([string]$a.proceso) $false
+  return @{ salida = "Clic en «$($a.texto)». La ventana decía: $($l.salida)"; texto = $l.salida }
+}
+function Receta-Texto-Ventana {
+  $h = Objetivo
+  $rc = New-Object W32+RECT; [W32]::GetWindowRect($h, [ref]$rc) | Out-Null
+  $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $l = Receta-Leer (($rc.Left - $mon.Left) / $mon.Width) (($rc.Top - $mon.Top) / $mon.Height) (($rc.Right - $mon.Left) / $mon.Width) (($rc.Bottom - $mon.Top) / $mon.Height)
+  return @{ salida = $l.salida; titulo = [VentanasRapidas]::Titulo($h) }
+}
+function Receta-Tecla([string]$tecla) {
+  $h = Objetivo
+  if ([W32]::GetForegroundWindow() -ne $h) { Activar $h }
+  return @{ salida = (Pulsar-Tecla $tecla) }
+}
+function Receta-Escribir([string]$texto) {
+  $h = Objetivo
+  if ([W32]::GetForegroundWindow() -ne $h) { Activar $h }
+  Pegar-Texto $texto
+  Start-Sleep -Milliseconds 200
+  return @{ salida = "Escrito." }
+}
+function Receta-Abrir([string]$ruta) {
+  if (-not (Test-Path -LiteralPath $ruta)) { throw "RECETA: no existe $ruta" }
+  Start-Process -FilePath $ruta | Out-Null
+  return @{ salida = "Abierto $ruta" }
+}
+function Receta-Cerrar-Proceso([string]$proc) {
+  $n = 0
+  foreach ($pr in @(Get-Process | Where-Object { $_.ProcessName -match $proc })) { try { if ($pr.CloseMainWindow()) { $n++ } } catch {} }
+  Start-Sleep -Milliseconds 2000
+  return @{ salida = "Pedido cierre a $n programas [$proc]." }
+}
+function Receta-Ruta-Proceso([string]$proc) {
+  $r = @(Get-Process | Where-Object { $_.ProcessName -match $proc } | ForEach-Object { try { $_.Path } catch { "" } })
+  return @{ salida = ($r -join "; "); rutas = $r }
+}
+
 # ── Bucle principal ──────────────────────────────────────────────────────────
 Escribir-Respuesta @{ id = 0; ok = $true; salida = "listo" }
 while ($true) {
@@ -1360,6 +1482,16 @@ while ($true) {
       'ampliar_zona'    { $res = Ampliar-Zona $a.x1 $a.y1 $a.x2 $a.y2 }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
       'muestra'         { $res = Muestra ([bool]$a.imagen) }
+      'receta_ventana'  { $res = Receta-Ventana ([string]$a.proceso) ([string]$a.titulo) ([int]$a.ms) ([bool]$a.maximizar) }
+      'receta_clic'     { $res = Receta-Clic $a }
+      'receta_clic_texto' { $res = Receta-Clic-Texto $a }
+      'receta_leer'     { $res = Receta-Leer ([double]$a.fx1) ([double]$a.fy1) ([double]$a.fx2) ([double]$a.fy2) }
+      'receta_texto_ventana' { $res = Receta-Texto-Ventana }
+      'receta_tecla'    { $res = Receta-Tecla ([string]$a.tecla) }
+      'receta_escribir' { $res = Receta-Escribir ([string]$a.texto) }
+      'receta_abrir'    { $res = Receta-Abrir ([string]$a.ruta) }
+      'receta_cerrar'   { $res = Receta-Cerrar-Proceso ([string]$a.proceso) }
+      'receta_rutas'    { $res = Receta-Ruta-Proceso ([string]$a.proceso) }
       default { throw "Acción desconocida: $($o.accion)" }
     }
     $res.id = $id; $res.ok = $true

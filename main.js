@@ -721,7 +721,7 @@ let reiniciarPorPermiso = false;
 // 📂 YouAI Contabilidad: si este ordenador es el mini PC de una gestoría, sube solo los documentos nuevos de su carpeta
 // 🤖 Contabilidad: además de subir/archivar, las órdenes ▶️ del panel se convierten en tareas del operador (clics en Aplifisa)
 let conta = null;
-app.whenReady().then(() => { try { conta = require("./contabilidad").iniciar({ tokenApp, userData: app.getPath("userData"), encolar: (t) => operador?.emit("tarea", t) }); } catch (e) { console.warn("📂 contabilidad:", e.message); } });
+app.whenReady().then(() => { try { conta = require("./contabilidad").iniciar({ tokenApp, userData: app.getPath("userData"), encolar: (t) => operador?.emit("tarea", t), receta: acciones.receta }); } catch (e) { console.warn("📂 contabilidad:", e.message); } });
 
 app.whenReady().then(() => { if (process.platform === "darwin" && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, "build", "icon.png")); } catch {} } });
 app.whenReady().then(() => {
