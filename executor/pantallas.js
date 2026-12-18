@@ -10,7 +10,7 @@ function regionVisible({pos:[x,y],tam:[w,h]}, monitores) {
     const iz = Math.max(x,b.x), arriba = Math.max(y,b.y);
     const ancho = Math.min(x+w,b.x+b.width)-iz;
     const alto = Math.min(y+h,b.y+b.height)-arriba;
-    if (ancho < 90 || alto < 64 || ancho/alto >= 12 || ancho*alto <= area) return;
+    if (ancho < 90 || alto < 64 || ancho/alto >= 7 || ancho*alto <= area) return;
     area = ancho*alto;
     mejor = {pos:[iz,arriba],tam:[ancho,alto],monitor:i+1,escala:scaleFactor,parcial:ancho<w || alto<h};
   });

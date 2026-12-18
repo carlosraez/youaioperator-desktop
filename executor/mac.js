@@ -49,19 +49,27 @@ function run(argv) {
     if (!p.frontmost()) throw new Error("La aplicación no está al frente. Activa la ventana y vuelve a mirar.");
     const nombre = p.name();
     const tit = seguro(() => p.windows[0].name(), nombre);
-    const valida = (an, al) => an >= 90 && al >= 64 && an / al < 12;
+    const navegador = ["Google Chrome","Brave Browser","Chromium","Microsoft Edge"].includes(nombre);
+    const valida = (an, al) => an >= 90 && al >= 64 && an / al < 7;
+    // La primera ventana AX puede ser la barra flotante del navegador.
+    // La ventana de la pestaña activa es la referencia tanto al mirar como al pulsar.
+    const chrome = navegador && seguro(() => {
+      const w = Application(nombre).windows[0];
+      const b = w.bounds();
+      return {pos:[b.x,b.y],tam:[b.width,b.height],titulo:w.activeTab.title(),
+              minimizada:seguro(() => w.minimized(),false),id:seguro(() => w.id(),null)};
+    },null);
+    if (chrome && chrome.minimizada) throw new Error("Restaura la ventana del navegador antes de continuar.");
+    if (chrome && valida(chrome.tam[0],chrome.tam[1]) && chrome.tam[1]>=180) return chrome;
     const ventanas = p.windows();
     for (let i = 0; i < ventanas.length; i++) {
       const w = ventanas[i];
       if (seguro(() => w.attributes.byName("AXMinimized").value(), false)) continue;
       const tam = seguro(() => w.size(), [0,0]);
-      if (!valida(tam[0], tam[1])) continue;
-      return { pos: w.position(), tam, titulo: seguro(() => w.name(), tit) };
-    }
-    if (["Google Chrome","Brave Browser","Chromium","Microsoft Edge"].includes(nombre)) {
-      const w = Application(nombre).windows[0];
-      const b = w.bounds();
-      if (!w.minimized() && valida(b.width,b.height)) return {pos:[b.x,b.y],tam:[b.width,b.height],titulo:w.activeTab.title()};
+      const titulo = seguro(() => w.name(), tit);
+      if (!valida(tam[0], tam[1]) || (navegador && tam[1]<180)) continue;
+      if (chrome && chrome.titulo && !titulo.includes(chrome.titulo)) continue;
+      return { pos: w.position(), tam, titulo };
     }
     throw new Error("Solo hay una barra o una ventana minimizada. Restaura la ventana antes de continuar.");
   };
@@ -225,12 +233,13 @@ function run(argv) {
     }
     case "clicxy": {
       const b = geometria(proc(a.pid));
-      if (b.titulo !== a.ventana.titulo || b.pos.join() !== a.ventana.pos.join() || b.tam.join() !== a.ventana.tam.join()) throw new Error("La ventana cambió. Vuelve a capturar antes de pulsar.");
+      if (b.id !== a.ventana.id || b.titulo !== a.ventana.titulo || b.pos.join() !== a.ventana.pos.join() || b.tam.join() !== a.ventana.tam.join()) throw new Error("La ventana cambió. Vuelve a capturar antes de pulsar.");
       ObjC.import("CoreGraphics");
       const pt = $.CGPointMake(a.x, a.y);
       const der = !!a.derecho;
       const tAbajo = der ? 3 : 1, tArriba = der ? 4 : 2, boton = der ? 1 : 0;
       $.CGEventPost(0, $.CGEventCreateMouseEvent($(), 5, pt, boton)); // mover
+      if (a.soloMover) { delay(0.24); return out({}); }
       delay(0.08);
       const veces = a.doble ? 2 : 1;
       for (let i = 1; i <= veces; i++) {
@@ -542,6 +551,7 @@ class EjecutorMac {
         return { salida: "Captura de «" + ventana.titulo + "». " + contexto, imagen, contexto };
         } finally { fs0.unlink(fichero, () => {}); }
       }
+      case "mover_puntero":
       case "clic_posicion": {
         const pid = await this.asegurarObjetivo();
         const c = this.captura;
@@ -553,7 +563,8 @@ class EjecutorMac {
           this.captura = null;
           throw new Error("Ha cambiado la configuración de pantallas. Vuelve a mirar.");
         }
-        await this.jxa({ accion: "clicxy", pid, ventana: c.ventana, x: c.x + (x * c.tw) / c.w, y: c.y + (y * c.th) / c.h, doble: !!a.doble, derecho: !!a.derecho });
+        await this.jxa({ accion: "clicxy", soloMover: accion === "mover_puntero", pid, ventana: c.ventana, x: c.x + (x * c.tw) / c.w, y: c.y + (y * c.th) / c.h, doble: !!a.doble, derecho: !!a.derecho });
+        if (accion === "mover_puntero") return {salida:"Cursor movido sin pulsar."};
         return { salida: `${a.derecho ? "Clic derecho" : a.doble ? "Doble clic" : "Clic"} en (${x}, ${y}) de la captura.${await this.seguirFoco()} Mira el resultado con ver_pantalla.` };
       }
       case "teclear": {

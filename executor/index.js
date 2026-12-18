@@ -221,7 +221,14 @@ async function accionPantalla(acc, opciones = {}) {
   if (!ejecutor) return noWindows();
   const t = String(acc?.type || "");
   const op = { ...opciones, sinCaptura: true };
-  if (t === "screenshot" || t === "move") return { pasos: [], salida: "Hecho." };
+  if (t === "move") {
+    if (!Number.isFinite(acc.x) || !Number.isFinite(acc.y)) return {pasos:[],salida:"Error: faltan coordenadas del puntero."};
+    try {
+      const r=await ejecutor.enviar("mover_puntero",{x:acc.x,y:acc.y});
+      return {pasos:["Moviendo el puntero sin pulsar"],salida:r.salida};
+    } catch (e) {return {pasos:[],salida:"Error: " + e.message};}
+  }
+  if (t === "screenshot") return { pasos: [], salida: "Hecho." };
   if (t === "wait") { await new Promise((ok) => setTimeout(ok, 1200)); return { pasos: ["Esperando"], salida: "Hecho." }; }
   if (t === "click" || t === "double_click") {
     const x = Number(acc.x), y = Number(acc.y);

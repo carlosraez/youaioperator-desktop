@@ -479,7 +479,7 @@ function mostrarBorde(si) {
     try { borde.setContentProtection(true); } catch {} // no sale en las capturas que mira la IA
     const html = `<html><body style="margin:0;background:transparent;overflow:hidden">
 <div style="position:fixed;inset:0;box-shadow:inset 0 0 60px 18px rgba(124,58,237,.55),inset 0 0 140px 40px rgba(59,130,246,.30);animation:p 2.4s ease-in-out infinite"></div>
-<div style="position:fixed;top:10px;left:50%;transform:translateX(-50%);background:#7c3aed;color:#fff;font:600 13px -apple-system,Segoe UI,sans-serif;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.3)">✦ YouAI está trabajando · pulsa Ctrl+Alt+P para pararlo</div>
+<div style="position:fixed;top:10px;left:50%;transform:translateX(-50%);background:#7c3aed;color:#fff;font:600 13px -apple-system,Segoe UI,sans-serif;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.3)">✦ YouAI está trabajando · pulsa ${process.platform === "darwin" ? "⌘+⌥+P" : "Ctrl+Alt+P"} para pararlo</div>
 <style>@keyframes p{50%{opacity:.5}}</style></body></html>`;
     borde.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
     borde.once("ready-to-show", () => { if (borde && !borde.isDestroyed()) { borde.setBounds(b); borde.showInactive(); } });
@@ -492,7 +492,7 @@ function mostrarBorde(si) {
         bandeja.setToolTip("YouAI está trabajando");
         bandeja.setContextMenu(Menu.buildFromTemplate([
           { label: "✦ YouAI está trabajando…", enabled: false },
-          { label: "Parar (Ctrl+Alt+P)", click: () => win?.webContents.send("operador:parar") },
+          { label: process.platform === "darwin" ? "Parar (⌘+⌥+P)" : "Parar (Ctrl+Alt+P)", click: () => win?.webContents.send("operador:parar") },
           { label: "Mostrar YouAI", click: () => { win?.show(); win?.focus(); } },
         ]));
       }

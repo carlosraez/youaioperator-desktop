@@ -442,7 +442,7 @@ function Estado-Clic([IntPtr]$h) {
   return "$mapa|$frente|$menu|$mon|$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
 }
 
-function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
+function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca, [bool]$soloMover = $false) {
   $c = $script:Captura
   if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen." }
   if ($c.h -ne (Objetivo)) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla." }
@@ -461,6 +461,18 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
     if ($c.usada -or (Estado-Clic $c.h) -ne $c.estado) { throw "Captura desactualizada. Vuelve a capturar antes del clic." }
     $c.usada = $true
   } else { Activar $c.h }
+  if ($soloMover) {
+    $antes = New-Object W32+POINT
+    $antes.X = $sx; $antes.Y = $sy
+    $destino = [W32]::WindowFromPoint($antes)
+    $procA = 0; $procB = 0
+    [W32]::GetWindowThreadProcessId($destino,[ref]$procA) | Out-Null
+    [W32]::GetWindowThreadProcessId($c.h,[ref]$procB) | Out-Null
+    if ($procA -eq 0 -or $procA -ne $procB) { throw "Otra ventana cubre el punto. Vuelve a capturar." }
+    if (-not [W32]::SetCursorPos($sx,$sy)) { throw "No se pudo mover el cursor." }
+    Start-Sleep -Milliseconds 250
+    return "Cursor movido sin pulsar."
+  }
   if (-not [W32]::SetCursorPos($sx, $sy)) { throw "Windows no pudo colocar el cursor. Vuelve a capturar." }
   Start-Sleep -Milliseconds 80
   # ¿Qué hay de verdad bajo el ratón? Si otra ventana tapa el punto, no se hace clic a ciegas
@@ -1235,6 +1247,7 @@ while ($true) {
       'ver_pantalla'    { if ([bool]$a.limpia) { $h0 = Objetivo; Comprobar-Permisos $h0; if ([W32]::IsIconic($h0)) { [W32]::ShowWindow($h0, 9) | Out-Null; Start-Sleep -Milliseconds 300 }; $res = Ver-Pantalla-Completa $h0 } else { $res = Ver-Pantalla ([bool]$a.silencioso) ([bool]$a.limpia) } }
       'info_punto'      { $res = Info-Punto $a.x $a.y }
       'clic_relativo'   { $res = @{ salida = (Clic-Relativo $a.fx $a.fy ([bool]$a.doble)) } }
+      'mover_puntero'   { $res = @{ salida = (Clic-Posicion $a.x $a.y $false $false $null $true) } }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
       'ampliar_zona'    { $res = Ampliar-Zona $a.x1 $a.y1 $a.x2 $a.y2 }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }
