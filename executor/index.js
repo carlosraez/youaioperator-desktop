@@ -183,7 +183,7 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   if (!ejecutor) return noWindows();
 
   // Unidades de red (W:…) que no se ven yendo como administrador → su ruta de red real
-  if (nombre === "abrir_programa" && /^[A-Za-z]:[\\/]/.test(String(a.nombre || ""))) a = { ...a, nombre: rutaDeRed(String(a.nombre)) };
+  if (nombre === "abrir_programa" && !/[\\/]pcont\.(exe|lnk)$/i.test(String(a.nombre || "")) && /^[A-Za-z]:[\\/]/.test(String(a.nombre || ""))) a = { ...a, nombre: rutaDeRed(String(a.nombre)) };
   const r = riesgo(nombre, a);
   if (r.nivel === "bloqueado") return bloqueado(r.motivo);
   if (r.nivel === "confirmar" && !opciones.confirmado) return { pasos: [], confirmar: r.motivo };

@@ -63,7 +63,7 @@ $script:soyAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.Win
 function Comprobar-Permisos([IntPtr]$h) {
   if ($script:soyAdmin) { return }
   if ([W32]::Elevado($h)) {
-    throw "NECESITA_ADMIN: «$(Nombre-Ventana $h)» se está ejecutando como ADMINISTRADOR y Windows no deja que otro programa lo vea, le haga clic ni escriba en él. Dile al usuario que pulse el botón «Reiniciar como administrador» que le aparece (solo hace falta una vez) y para aquí."
+    throw "NECESITA_ADMIN: «$(Nombre-Ventana $h)» no permite acceder a esta ventana. Comprueba que ambas aplicaciones están en la misma sesión y con el mismo nivel de permisos. No intentes pulsar en ella."
   }
 }
 
@@ -118,6 +118,10 @@ function Activar([IntPtr]$h) {
 function Seguir-Foco {
   $f = [W32]::GetForegroundWindow()
   if ($f -ne [IntPtr]::Zero -and $f -ne $propia -and $f -ne $script:objetivo) {
+    $antes=0; $despues=0
+    [W32]::GetWindowThreadProcessId($script:objetivo,[ref]$antes) | Out-Null
+    [W32]::GetWindowThreadProcessId($f,[ref]$despues) | Out-Null
+    if (!$antes -or $antes -ne $despues) { return " Otra aplicación tomó el foco. Comprueba las ventanas." }
     $script:objetivo = $f
     return " Ahora la ventana activa es «$(Nombre-Ventana $f)»: léela con leer_ventana."
   }
@@ -202,23 +206,63 @@ function Accesos-Escritorio {
   return (($l | Select-Object -Unique -First 40) -join ', ')
 }
 
+# Pcont comprueba la letra de la unidad. Nunca crear mapeos ni adivinar un servidor.
+function Ruta-Pcont([string]$ruta, $unidades) {
+  if ($ruta -notmatch '(?i)^\\\\.*\\pcont\.exe$') {return $ruta}
+  if ($ruta -match '(^|\\)\.{1,2}(\\|$)') {throw "RED_PCONT: ruta ambigua."}
+  $opciones=@()
+  foreach($u in $unidades) {
+    $base=([string]$u.red).TrimEnd('\')+'\'
+    if ($u.letra -match '^[A-Za-z]:$' -and $base.StartsWith('\\') -and $ruta.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) {
+      $opciones+=([string]$u.letra+'\'+$ruta.Substring($base.Length))
+    }
+  }
+  if ($opciones.Count -ne 1) {throw "RED_PCONT: no hay una unidad de red única para Pcont en esta sesión. Usa el acceso directo habitual del usuario. No abras otra copia por ruta UNC."}
+  return $opciones[0]
+}
+function Ruta-Pcont-Activa([string]$ruta) {
+  $lista=@()
+  $red=(New-Object -ComObject WScript.Network).EnumNetworkDrives()
+  $total=try { $red.Count() } catch { $red.Count }
+  for ($i=0;$i -lt $total;$i+=2) { $lista+=@{letra=$red.Item($i);red=$red.Item($i+1)} }
+  $r=Ruta-Pcont $ruta $lista
+  if (!(Test-Path -LiteralPath $r -PathType Leaf)) { throw "RED_PCONT: la unidad conectada no contiene Pcont. Comprueba el acceso directo habitual." }
+  return $r
+}
+
 function Abrir-Programa($nombre) {
   $antes = [W32]::GetForegroundWindow()
+  if ($nombre -match '^(pcont|pcont\.exe|pcont\.lnk)$') {
+    $ruta=Buscar-Acceso 'Pcont'
+    if (!$ruta -or $ruta -notmatch '[\\/]Pcont\.(lnk|exe)$') { throw "RED_PCONT: no encuentro el acceso directo exacto de Pcont." }
+    $nombre=$ruta
+  }
+  if ($nombre -match '^\\\\.*\\pcont\.exe$') { $nombre=Ruta-Pcont-Activa $nombre }
   try {
     if ([string]$nombre -match '\.lnk$') {
       # Acceso directo (p. ej. «Pcont» de Aplifisa): se mira a qué apunta y se abre a través del Explorador de Windows,
       # para que arranque como el usuario normal y vea las unidades de red (X:, W:…). Abierto desde aquí (como
       # administrador) programas como Aplifisa se quejan de que «deben iniciarse desde una unidad de red».
-      $destino = (New-Object -ComObject WScript.Shell).CreateShortcut($nombre).TargetPath
+      $atajo = (New-Object -ComObject WScript.Shell).CreateShortcut($nombre)
+      $destino = $atajo.TargetPath
       if ($destino -match '(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|diskpart|reg|net|netsh|bcdedit)(\.exe)?$|\.(bat|cmd|ps1|vbs|js|wsf|msi|reg|scr|hta)$') {
         throw "BLOQUEADO: el acceso directo apunta a «$destino» (consola o script)."
       }
-      Start-Process -FilePath "explorer.exe" -ArgumentList ('"' + $nombre + '"') -ErrorAction Stop
+      if ($destino -match '^\\\\.*\\pcont\.exe$') {
+        $r=Ruta-Pcont-Activa $destino
+        $op=@{FilePath=$r;WorkingDirectory=(Split-Path -Parent $r);ErrorAction="Stop"}
+        if ($atajo.Arguments) { $op.ArgumentList=$atajo.Arguments }
+        Start-Process @op
+      } else {
+        Start-Process -FilePath "explorer.exe" -ArgumentList ('"' + $nombre + '"') -ErrorAction Stop
+      }
+    } elseif ($nombre -match '^[A-Za-z]:\\.*pcont\.exe$' -and [IO.Path]::GetFileName($nombre) -eq 'pcont.exe') {
+      Start-Process -FilePath $nombre -WorkingDirectory (Split-Path -Parent $nombre) -ErrorAction Stop
     } else {
       Start-Process -FilePath $nombre -ErrorAction Stop
     }
   } catch {
-    if ("$($_.Exception.Message)" -like 'BLOQUEADO*') { throw }
+    if ("$($_.Exception.Message)" -match '^(BLOQUEADO|RED_PCONT)' -or $nombre -match '[\\/]pcont\.(exe|lnk)$' -or $destino -match '[\\/]pcont\.exe$') { throw }
     $acceso = Buscar-Acceso $nombre
     if (-not $acceso) {
       throw "No encuentro «$nombre» para abrirlo. Accesos del Escritorio: $(Accesos-Escritorio). Si lo que te enseñaron fue pinchar un icono, haz eso: screenshot y doble clic en el icono (o abre la ruta exacta que aprendiste)."
@@ -446,6 +490,13 @@ function Estado-Clic([IntPtr]$h) {
   return "$mapa|$frente|$menu|$mon|$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
 }
 
+function Verificar-Identificacion([IntPtr]$h) {
+  $titulo=Nombre-Ventana $h
+  if ($titulo -match 'identificaci[oó]n de usuario' -and ($titulo -match 'aplifisa|teamsystem|pcont' -or (Get-Process -Id ([VentanasRapidas]::Proceso($h)) -ErrorAction SilentlyContinue).ProcessName -match 'pcont|aplifisa')) {
+    throw "ACCESO_LOCAL: identificación de usuario de Aplifisa. No pulses Iniciar ni escribas datos. Pide al usuario iniciar sesión en Aplifisa y confirmar al terminar."
+  }
+}
+
 function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca, [bool]$soloMover = $false) {
   $c = $script:Captura
   if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen." }
@@ -543,8 +594,10 @@ public static class Teclado {
     a[1].type = 1; a[1].u.ki.wVk = vk; a[1].u.ki.dwFlags = 2;
     Enviar(a);
   }
-  public static void Escribir(string t, int pausaMs) {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  public static void Escribir(string t, int pausaMs, IntPtr destino) {
     foreach (char c in t) {
+      if (destino == IntPtr.Zero || GetForegroundWindow() != destino) throw new InvalidOperationException("Cambio de ventana. Escritura interrumpida. Verifica el texto parcial.");
       if (c == '\r') continue;
       if (c == '\n') { Tecla(0x0D); Thread.Sleep(pausaMs); continue; }
       if (c == '\t') { Tecla(0x09); Thread.Sleep(pausaMs); continue; }
@@ -570,11 +623,18 @@ public static class Teclado {
 }
 "@
 
+function Exigir-Foco {
+  if ($script:objetivo -eq [IntPtr]::Zero -or [W32]::GetForegroundWindow() -ne $script:objetivo) {
+    throw "Cambió la ventana activa. Teclado cancelado. Vuelve a capturar antes de continuar."
+  }
+}
+
 function Teclear([string]$t) {
+  Exigir-Foco
   Comprobar-Permisos (Objetivo)
   try { $f = $AE::FocusedElement; if ($f -and $f.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: el campo activo es de contraseña. Las contraseñas las escribe el usuario." } } catch { if ("$_" -match 'BLOQUEADO') { throw } }
-  Activar (Objetivo)
-  if ($t.Length -le 400) { [Teclado]::Escribir($t, 30); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
+  Exigir-Foco
+  if ($t.Length -le 400) { [Teclado]::Escribir($t, 30, $script:objetivo); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
   return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
 }
 
@@ -585,8 +645,9 @@ function Pegar-Texto([string]$t) {
   for ($i = 0; $i -lt 6 -and -not $ok; $i++) {
     try { [System.Windows.Forms.Clipboard]::SetText($t); $ok = $true } catch { Start-Sleep -Milliseconds 150 }
   }
-  if (-not $ok) { [Teclado]::Escribir($t, 8); Start-Sleep -Milliseconds 150; return }
+  if (-not $ok) { [Teclado]::Escribir($t, 8, $script:objetivo); Start-Sleep -Milliseconds 150; return }
   Start-Sleep -Milliseconds 80
+  Exigir-Foco
   [System.Windows.Forms.SendKeys]::SendWait("^v")
   Start-Sleep -Milliseconds 250
 }
@@ -616,10 +677,12 @@ function Escribir($ref, [string]$texto, [bool]$borrar) {
   }
   Start-Sleep -Milliseconds 150
   if ($borrar) {
+    Exigir-Foco
     [System.Windows.Forms.SendKeys]::SendWait("^a"); Start-Sleep -Milliseconds 80
+    Exigir-Foco
     [System.Windows.Forms.SendKeys]::SendWait("{DEL}"); Start-Sleep -Milliseconds 80
   }
-  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 30); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
+  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 30, $script:objetivo); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
   $v = Valor-De $e
   $comp = if ($null -ne $v) { " Valor actual del campo: `"$v`"." } else { " Comprueba el resultado con leer_ventana." }
   return "Escrito en [$ref] «$($e.Current.Name)».$comp"
@@ -635,6 +698,7 @@ $TECLAS = @{
 }
 
 function Pulsar-Tecla([string]$tecla) {
+  Exigir-Foco
   Comprobar-Permisos (Objetivo)
   $partes = @($tecla -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
   if ($partes.Count -eq 0) { throw "Tecla vacía." }
@@ -667,7 +731,7 @@ function Pulsar-Tecla([string]$tecla) {
   elseif ($kl -match '^f([1-9]|1[0-2])$') { $cod = "{F$($Matches[1])}" }
   elseif ($k.Length -eq 1) { $cod = if ('+^%~(){}[]'.Contains($k)) { "{$k}" } else { $kl } }
   else { throw "Tecla no reconocida: $k" }
-  Activar (Objetivo)
+  Exigir-Foco
   [System.Windows.Forms.SendKeys]::SendWait("$mods$cod")
   Start-Sleep -Milliseconds 500
   return "Pulsado $tecla." + (Seguir-Foco)
@@ -1276,6 +1340,7 @@ while ($true) {
     $o = $linea | ConvertFrom-Json
     $id = $o.id
     $a = $o.args
+    if ($o.accion -in @('clic','doble_clic','clic_posicion','clic_relativo','teclear','escribir','pulsar_tecla')) { Verificar-Identificacion (Objetivo) }
     switch ($o.accion) {
       'listar_ventanas' { $res = @{ salida = (Listar-Ventanas) } }
       'activar_ventana' { $res = @{ salida = (Activar-Ventana $a.id) } }

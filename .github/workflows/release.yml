@@ -22,6 +22,9 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node test/controles.cjs
+      - run: node test/turno.cjs
+      - shell: powershell
+        run: ./test/red.ps1
       - name: Comprobar posiciones en un menú nativo Win32
         shell: powershell
         run: ./test/menu.ps1

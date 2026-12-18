@@ -37,7 +37,7 @@ function crearVentana() {
     y: workArea.y,
     minWidth: 360,
     title: "YouAI Operator",
-    alwaysOnTop: true,
+    alwaysOnTop: false,
     backgroundColor: "#0b0d12",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -452,17 +452,27 @@ ipcMain.handle("config", () => ({
 // 🤝 Compartir el ordenador con una persona: si alguien está usando el ratón o el teclado,
 // el operador NO le quita el control. Espera a que suelte el ordenador (8 s sin tocar nada) y sigue.
 // Lo que no usa pantalla (archivos, Excel, webs por la extensión) lo sigue haciendo mientras tanto.
-const ACCIONES_PANTALLA = new Set(["activar_ventana", "abrir_programa", "clic", "doble_clic", "escribir", "pulsar_tecla", "desplazar", "clic_posicion", "teclear", "rellenar_pantalla", "pantalla", "clic_relativo"]);
-let ultimaAccionPropia = 0;
-const IDLE_LIBRE = 8;
-const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
-// 🟣 Control total mientras trabaja (como Claude): borde de color en toda la pantalla y no espera a que
-// sueltes el ratón. El usuario recupera el control con «Parar».
+const {creaTurno,necesitaTurno}=require("./executor/turno");
+let compartir=true, bloqueado=false;
+const turno=creaTurno({
+  ahora:Date.now, inactividad:()=>powerMonitor.getSystemIdleTime(),
+  dormir:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
+  avisar:motivo=>{
+    if (win && !win.isDestroyed()) win.webContents.send("operador:esperando", motivo);
+    if (burbuja && !burbuja.isDestroyed()) burbuja.webContents.executeJavaScript(
+      "window.estado && window.estado("+JSON.stringify(motivo)+")").catch(()=>{});
+  },
+  bloqueado:()=>bloqueado, compartir:()=>compartir
+});
+app.whenReady().then(()=>{
+  powerMonitor.on("lock-screen",()=>{bloqueado=true;});
+  powerMonitor.on("unlock-screen",()=>{bloqueado=false;});
+});
 let borde = null;
 let bandeja = null;
-let controlActivo = false; // trabajando con control total (aunque en Windows no se pinte el marco)
+
 function mostrarBorde(si) {
-  controlActivo = !!si;
+
   // Windows: el marco a pantalla completa salia NEGRO y tapaba todo (tambien las capturas de la IA)
   if (process.platform === "win32") si = false;
   if (si) {
@@ -518,7 +528,7 @@ function atajoParar(si) {
 }
 let ocupadoOperador = false; // ¿hay una tarea en marcha? (para no actualizar a mitad de trabajo)
 ipcMain.handle("trabajando", (_e, si) => {
-  latidoBorde = Date.now(); atajoParar(!!si); mostrarBorde(!!si && controlTotal);
+  latidoBorde = Date.now(); atajoParar(!!si); mostrarBorde(!!si && controlTotal && !compartir);
   ocupadoOperador = !!si;
   if (!si) setTimeout(() => instalarSiLibre(), 5000); // acaba de terminar: si hay versión nueva, se instala ya
   return controlTotal;
@@ -530,46 +540,30 @@ ipcMain.handle("control-total", (_e, v) => { if (typeof v === "boolean") control
 
 // ■ PARAR: el usuario ha pulsado parar → se corta la espera y no se hace ninguna acción más hasta la siguiente tarea
 let detenido = false;
-ipcMain.handle("parar", (_e, v) => { detenido = v !== false; return detenido; });
-async function esperarOrdenadorLibre() {
-  if (controlActivo || (borde && !borde.isDestroyed())) return; // con control total no se espera: trabaja seguido
-  let avisado = false;
-  const inicio = Date.now();
-  for (;;) {
-    if (detenido) return;
-    const idle = powerMonitor.getSystemIdleTime(); // segundos sin tocar ratón ni teclado
-    const tocadoPorPersona = idle < IDLE_LIBRE && Date.now() - ultimaAccionPropia > (idle + 2) * 1000;
-    if (!tocadoPorPersona) break;
-    if (!avisado) { avisado = true; win?.webContents.send("operador:esperando", true); }
-    if (Date.now() - inicio > 30 * 60 * 1000) break; // tras 30 min, sigue (lo normal: ya se ha ido)
-    await esperar(2000);
-  }
-  if (avisado) win?.webContents.send("operador:esperando", false);
-}
-let compartir = true; // se puede desactivar (ordenador dedicado al operador)
+ipcMain.handle("parar", (_e, v) => { detenido = v !== false; turno.interrumpir(); return detenido; });
 ipcMain.handle("compartir", (_e, v) => { if (typeof v === "boolean") compartir = v; return compartir; });
 ipcMain.handle("accion", async (_e, nombre, args, opciones) => {
   const n = String(nombre);
-  if (detenido && ACCIONES_PANTALLA.has(n)) return { pasos: [], salida: "Parado por el usuario." };
-  if (compartir && ACCIONES_PANTALLA.has(n)) await esperarOrdenadorLibre();
-  if (detenido && ACCIONES_PANTALLA.has(n)) return { pasos: [], salida: "Parado por el usuario." };
-  // Mientras hace clic, nuestra ventana deja pasar el ratón y no se queda encima de todo:
-  // si la app tapa el programa (p. ej. con «Siempre visible»), los clics irían a la app y no al programa
-  const pantalla = ACCIONES_PANTALLA.has(n) && win && !win.isDestroyed();
-  const encima = pantalla && win.isAlwaysOnTop();
-  if (pantalla) { win.setIgnoreMouseEvents(true); if (encima) win.setAlwaysOnTop(false); }
+  const pantalla = necesitaTurno(n,args);
+  const cancelada = {pasos:[],salida:"Parado por el usuario."};
+  if (detenido && pantalla) return cancelada;
+  const estado=await turno.esperar(n,args);
+  if (estado==="cancelada" || (detenido && pantalla)) return cancelada;
+  if (estado==="releer") return {pasos:["Revisando la pantalla tras la pausa"],salida:"Error: cambió el control del equipo. No se ejecutó la acción. Revisa la captura actual antes de seguir."};
+  const encima = pantalla && win && !win.isDestroyed() && win.isAlwaysOnTop();
+  if (encima) win.setAlwaysOnTop(false);
   const tAccion = Date.now();
   let infoCaptura = "";
   try {
     const resultado = await acciones.ejecutarAccion(n, args || {}, opciones || {});
+    turno.terminar(n,args,resultado);
     if (n === "captura_pantalla") infoCaptura = resultado.contexto?.split("\n")[0] || (resultado.imagen ? "OK" : "sin imagen");
     return resultado;
   }
   finally {
     // ⏱️ Tiempos de cada acción (para saber dónde se va el tiempo): userData/tiempos.log, solo nombre y ms
     try { require("fs").appendFileSync(path.join(app.getPath("userData"), "tiempos.log"), `${new Date().toISOString()} ${n}${n === "pantalla" ? ":" + String(args?.accion?.type || "") : ""} ${Date.now() - tAccion}ms ${infoCaptura}\n`); } catch {}
-    if (ACCIONES_PANTALLA.has(n)) ultimaAccionPropia = Date.now();
-    if (pantalla && !win.isDestroyed()) { win.setIgnoreMouseEvents(false); if (encima) win.setAlwaysOnTop(true); }
+    if (encima && win && !win.isDestroyed()) win.setAlwaysOnTop(true);
   }
 });
 
@@ -611,7 +605,7 @@ function crearBurbuja() {
 <div style="position:fixed;inset:6px;border-radius:16px;background:rgba(11,13,18,.94);border:2px solid #7c3aed;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;flex-direction:column;padding:10px 12px;gap:6px;-webkit-app-region:drag">
   <div style="display:flex;align-items:center;gap:8px">
     <div style="width:14px;height:14px;border-radius:50%;border:2.5px solid #3b3f5c;border-top-color:#a78bfa;animation:g .9s linear infinite"></div>
-    <b style="flex:1">YouAI está trabajando</b><span id="t" style="color:#9ca3af;font-size:12px">0:00</span>
+    <b id="estado" style="flex:1">YouAI está trabajando</b><span id="t" style="color:#9ca3af;font-size:12px">0:00</span>
   </div>
   <div id="pasos" style="flex:1;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;font-size:12px;line-height:1.35"></div>
   <div style="display:flex;gap:8px;-webkit-app-region:no-drag">
@@ -619,7 +613,7 @@ function crearBurbuja() {
     <a href="youai:ver" style="flex:1;height:26px;border-radius:8px;background:#2a2e45;color:#fff;text-decoration:none;display:flex;align-items:center;justify-content:center">⤢ Ver la app</a>
   </div>
 </div><style>@keyframes g{to{transform:rotate(360deg)}}#pasos div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#9ca3af}#pasos div:last-child{color:#fff}</style>
-<script>window.t0=Date.now();window.reset=()=>{window.t0=Date.now();document.getElementById("pasos").innerHTML=""};setInterval(()=>{const s=Math.floor((Date.now()-window.t0)/1000);document.getElementById("t").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")},1000);
+<script>window.estado=m=>{document.getElementById("estado").textContent=m==="ocupado"?"En pausa · estás usando el equipo":m==="bloqueado"?"En pausa · sesión bloqueada":"YouAI está trabajando"};window.t0=Date.now();window.reset=()=>{window.estado("");window.t0=Date.now();document.getElementById("pasos").innerHTML=""};setInterval(()=>{const s=Math.floor((Date.now()-window.t0)/1000);document.getElementById("t").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")},1000);
 window.paso=(x)=>{const p=document.getElementById("pasos");const d=document.createElement("div");d.textContent=x;p.appendChild(d);while(p.children.length>4)p.firstChild.remove();};</script></body></html>`;
   burbuja.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
   burbuja.webContents.on("will-navigate", (e, url) => {
@@ -630,17 +624,19 @@ window.paso=(x)=>{const p=document.getElementById("pasos");const d=document.crea
   burbuja.on("closed", () => { burbuja = null; });
   return burbuja;
 }
+let miniActiva=false;
 function mini(v) {
   if (!win || win.isDestroyed()) return false;
+  miniActiva=!!v;
   if (v) {
     win.webContents.setBackgroundThrottling(false); // escondida tiene que seguir trabajando a la misma velocidad
     const b = crearBurbuja();
-    const mostrar = () => { if (b.isDestroyed()) return; if (!b.isVisible()) b.webContents.executeJavaScript("window.reset&&window.reset()").catch(() => {}); b.showInactive(); };
+    const mostrar = () => { if (!miniActiva || b.isDestroyed()) return; if (!b.isVisible()) b.webContents.executeJavaScript("window.reset&&window.reset()").catch(() => {}); b.showInactive(); };
     b.webContents.isLoading() ? b.once("ready-to-show", mostrar) : mostrar();
     win.hide();
   } else {
     if (burbuja && !burbuja.isDestroyed()) burbuja.hide();
-    win.showInactive?.(); win.show();
+    if (!win.isVisible()) win.showInactive();
   }
   return !!v;
 }
@@ -669,7 +665,7 @@ let instalarYa = null;
 // Instala la versión ya descargada si el operador no está con una tarea (si lo está, espera a que acabe)
 function instalarSiLibre() {
   if (!actualizacionLista || !instalarYa) return;
-  if (ocupadoOperador && Date.now() - latidoBorde < 120000) return;
+  if (ocupadoOperador) return;
   console.log("🔄 Instalando la versión", actualizacionLista);
   instalarYa();
 }
@@ -693,7 +689,7 @@ function actualizaciones() {
   setTimeout(buscar, 20000);
   setInterval(buscar, 3600 * 1000);
   setInterval(() => instalarSiLibre(), 60 * 1000);
-  ipcMain.handle("actualizacion:instalar", () => { if (actualizacionLista) { try { mostrarBorde(false); } catch {} autoUpdater.quitAndInstall(true, true); } return !!actualizacionLista; });
+  ipcMain.handle("actualizacion:instalar", () => { if (ocupadoOperador) return false; instalarSiLibre(); return !!actualizacionLista; });
 }
 app.whenReady().then(() => actualizaciones());
 // 🔐 PERMISOS DE MAC sin líos: la app se apunta sola en las listas (Accesibilidad y Grabación de pantalla) y,

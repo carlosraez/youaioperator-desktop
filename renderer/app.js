@@ -124,20 +124,25 @@ function preguntar(texto, esConfirmacion) {
   return new Promise((resolver) => {
     if (trabajandoMini) salirMini();
     $("pregunta").hidden = false;
-    $("preguntaTexto").textContent = texto;
+    const acceso = !esConfirmacion && /contrase[ñn]a|identificaci[oó]n de usuario|inicia(?:r)? sesi[oó]n|credenciales|password/i.test(texto);
+    $("preguntaTexto").textContent = acceso ? "Tarea en pausa. Inicia sesión directamente en el programa. Cuando hayas entrado, pulsa el botón para continuar. No escribas la contraseña aquí." : texto;
+    $("preguntaInput").hidden=acceso;
+    $("preguntaResponder").textContent=acceso ? "Ya he entrado · continuar" : "Responder";
     $("preguntaInput").value = "";
     $("preguntaSi").hidden = !esConfirmacion;
     $("preguntaNo").hidden = !esConfirmacion;
     const fin = (respuesta) => {
+      $("preguntaInput").hidden=false;
+      $("preguntaResponder").textContent="Responder";
       $("pregunta").hidden = true;
       $("preguntaSi").onclick = $("preguntaNo").onclick = $("preguntaResponder").onclick = null;
-      if (trabajandoMini && !parado) setTimeout(entrarMini, 400);
+      if (trabajandoMini && !parado) setTimeout(()=>{if(trabajandoMini && !parado) entrarMini();},400);
       resolver(respuesta);
     };
     const extra = () => ($("preguntaInput").value.trim() ? ` Comentario del usuario: ${$("preguntaInput").value.trim()}` : "");
     $("preguntaSi").onclick = () => fin(`sí.${extra()}`);
     $("preguntaNo").onclick = () => fin(`no.${extra()}`);
-    $("preguntaResponder").onclick = () => fin(esConfirmacion ? `Respuesta del usuario: ${$("preguntaInput").value.trim() || "(sin texto)"}` : ($("preguntaInput").value.trim() || "(sin respuesta)"));
+    $("preguntaResponder").onclick = () => fin(acceso ? (parado ? "Cancelado" : "Ya he iniciado sesión directamente en el programa. Comprueba la ventana de nuevo.") : esConfirmacion ? `Respuesta del usuario: ${$("preguntaInput").value.trim() || "(sin texto)"}` : ($("preguntaInput").value.trim() || "(sin respuesta)"));
   });
 }
 
@@ -157,7 +162,7 @@ function confirmarAccion(detalle) {
       $("preguntaInput").hidden = false;
       $("preguntaResponder").textContent = "Responder";
       $("preguntaSi").onclick = $("preguntaNo").onclick = $("preguntaResponder").onclick = null;
-      if (trabajandoMini && !parado) setTimeout(entrarMini, 400);
+      if (trabajandoMini && !parado) setTimeout(()=>{if(trabajandoMini && !parado) entrarMini();},400);
       resolver(v);
     };
     $("preguntaSi").onclick = () => fin(true);
@@ -180,16 +185,11 @@ class Duda extends Error { constructor(p) { super(p); this.pregunta = String(p |
 // y, la próxima vez, se repite de corrido sin preguntarle a la IA en cada clic (solo al principio y al final).
 const PIXEL_VACIO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 let grabacion = [];
-// 🛡️ El programa va como administrador: un botón para reiniciar YouAI igual (una sola vez; después arranca siempre así)
 let avisoAdminMostrado = false;
 function avisoAdmin(programa) {
   if (avisoAdminMostrado) return;
   avisoAdminMostrado = true;
-  const m = pintarMensaje(`🛡️ **${programa}** funciona «como administrador» y Windows no me deja verlo ni tocarlo si yo no voy igual.\n\nPulsa el botón: me reinicio como administrador (Windows te preguntará «¿Permitir cambios?» → **Sí**). Solo hace falta una vez: a partir de ahora arrancaré siempre así. Luego escríbeme «sigue».`, "agente");
-  botonesEn(m, [["Reiniciar como administrador", "principal", async () => {
-    try { localStorage.setItem("youai_pendiente", JSON.stringify({ convId, cuando: Date.now(), tarea: String(convTitulo || "").slice(0, 80) })); } catch {}
-    await api.reiniciarAdmin();
-  }]]);
+  pintarMensaje(`Windows ha denegado el acceso a **${programa}**. Comprueba que YouAI y el programa se ejecutan en la misma sesión y con los mismos permisos. Si usas unidades de red, comprueba que estén disponibles en esa sesión.`, "agente");
 }
 // ✍️ Lo que escribes MIENTRAS trabaja: se le pasa en el siguiente paso, sin pararle (como decírselo a un compañero)
 let mensajesEnMarcha = [];
@@ -506,6 +506,7 @@ document.addEventListener("drop", (e) => { if (!$("chat").hidden) anadirImagenes
 
 async function hacerTarea(tarea, imagenes = [], opc = {}) {
   desatendido = opc.desatendido ? opc : null;
+  avisoAdminMostrado = false;
   let fotoAnterior = null;
   const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
   grabacion = [];
@@ -599,13 +600,20 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
             }
             origen = r.origen || null;
             const sal = String(r.salida || "");
+            if (sal.includes("ACCESO_LOCAL:")) {
+              const texto="Inicia sesión directamente en Aplifisa y confirma cuando hayas entrado.";
+              if (desatendido) { dudaPendiente=texto; parado=true; }
+              else await preguntar(texto,false);
+              rechazo="Acción cancelada en la identificación. Revisa las ventanas y comprueba el acceso antes de continuar.";
+              break;
+            }
             if (/^(⛔|BLOQUEADO)|BLOQUEADO POR SEGURIDAD|NECESITA_ADMIN/.test(sal)) {
               if (/NECESITA_ADMIN/.test(sal)) avisoAdmin(sal.match(/«([^»]+)»/)?.[1] || "ese programa");
               rechazo = sal.slice(0, 400); break;
             }
             if (/^Error:/.test(sal)) { rechazo = sal.slice(0, 400); break; }
           }
-          const cap = await api.accion("captura_pantalla", {}, {});
+          const cap = parado ? {salida:"Tarea en pausa."} : await api.accion("captura_pantalla", {}, {});
           if (/NECESITA_ADMIN/.test(String(cap.salida || ""))) avisoAdmin(String(cap.salida).match(/«([^»]+)»/)?.[1] || "ese programa");
           const causa = String(rechazo || (!cap.imagen && cap.salida) || "");
           const diagnostico = /NECESITA_ADMIN/.test(causa) ? "permiso"
@@ -2316,8 +2324,9 @@ api.compartir($("opCompartir").checked);
 $("opCompartir").onchange = () => { api.compartir($("opCompartir").checked); try { localStorage.setItem("youai_compartir", $("opCompartir").checked ? "si" : "no"); } catch {} };
 let avisoEspera = null;
 api.alEsperar((v) => {
-  if (v && !avisoEspera) avisoEspera = pintarMensaje("✋ **Estás usando el ordenador.** No te quito el ratón: en cuanto lo sueltes unos segundos, sigo yo.", "agente");
-  if (!v && avisoEspera) { avisoEspera.remove(); avisoEspera = null; }
+  if (avisoEspera) { avisoEspera.remove(); avisoEspera=null; }
+  if (v) avisoEspera = pintarMensaje(v==="bloqueado" ? "⏸️ Sesión bloqueada. Retomaré la tarea cuando se desbloquee." : "✋ **Estás usando el ordenador.** No te quito el ratón: en cuanto lo sueltes unos segundos, sigo yo.", "agente");
+
 });
 
 
