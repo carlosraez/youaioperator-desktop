@@ -250,7 +250,7 @@ function sustituir(v, datos, faltan) {
 async function marcasPorTexto() {
   const r = await api.accion("ver_pantalla", {}, {});
   const m = new Map();
-  for (const x of String(r.salida || "").matchAll(/^M(\d+) \S+ «([^»]*)»/gm)) if (!m.has(x[2])) m.set(x[2], Number(x[1]));
+  for (const x of String(r.salida || "").matchAll(/^M(\d+) \S+ «([^»]*)»/gm)) m.set(x[2], m.has(x[2]) ? null : Number(x[1]));
   return m;
 }
 async function repetirAprendido(a) {
@@ -263,12 +263,13 @@ async function repetirAprendido(a) {
   enRepeticion = true;
   const t0 = Date.now();
   try {
+    let imagenMenu;
     for (let i = 0; i < pasos.length; i++) {
       const p = pasos[i];
       const h = p.h;
       let args = JSON.parse(JSON.stringify(p.a || {}));
       const parar = async (motivo) => {
-        try { ultimaImagen = (await api.accion("ver_pantalla", { silencioso: true }, {})).imagen || null; } catch {}
+        try { ultimaImagen = (await api.accion(a.__soloMenus ? "captura_pantalla" : "ver_pantalla", { silencioso: true }, {})).imagen || null; } catch {}
         return `⚡ Repetición parada en el paso ${i + 1} de ${pasos.length} (${h}${p.n ? ` «${p.n}»` : ""}): ${motivo}. Hechos ${i} pasos. Mira la captura y sigue tú a mano desde ahí; al terminar, apunta otra vez la tarea en terminar_tarea para mejorarla.`;
       };
       if (parado) return `Parado por el usuario en el paso ${i + 1}.`;
@@ -282,6 +283,16 @@ async function repetirAprendido(a) {
         args = { id: Number(hit[1]) };
       }
       let accionFinal = h;
+      if (a.__soloMenus) {
+        const cap = await api.accion("captura_pantalla", {}, {});
+        if (parado || cap.imagen===imagenMenu) return await parar("no se ha confirmado el cambio de menú");
+        imagenMenu=cap.imagen;
+        if (!cap.imagen || !p.n || h!=="clic_posicion") return await parar("no hay una opción verificable");
+        const r = await api.accion("pantalla", {accion:{type:"click",etiquetaExacta:p.n}}, {});
+        if (r.confirmar || !["menu","ocr"].includes(r.origen) || /^(Error|⛔|BLOQUEADO)/.test(r.salida || "")) return await parar("no se pudo verificar el menú o necesita permiso");
+        (r.pasos||[]).forEach(pasoVisible);
+        continue;
+      }
       if ((h === "clic" || h === "doble_clic" || h === "escribir") && p.n) {
         const L = String((await api.accion("leer_ventana", { buscar: p.n }, {})).salida || "");
         const refs = [...L.matchAll(/\[(\d+)\][^«\n]*«([^»]*)»/g)];
@@ -293,7 +304,7 @@ async function repetirAprendido(a) {
       if (h === "clic_posicion" && args.marca) {
         const m = p.n ? (await marcasPorTexto()).get(p.n) : null;
         if (m) args.marca = m;
-        else if (args.x != null && args.y != null) delete args.marca;
+
         else return await parar(`no encuentro «${p.n || "el elemento"}» en la pantalla`);
       }
       if (h === "rellenar_pantalla" && Array.isArray(args.pasos) && args.pasos.some((x) => x?.marca)) {
@@ -304,7 +315,7 @@ async function repetirAprendido(a) {
           const txt = p.t?.[j];
           const nuevo = txt ? mm.get(txt) : null;
           if (nuevo) x.marca = nuevo;
-          else if (x.x != null && x.y != null) delete x.marca;
+
           else return await parar(`no encuentro «${txt || x.elemento || "un campo"}» en la pantalla`);
         }
       }
@@ -316,7 +327,8 @@ async function repetirAprendido(a) {
       if (/^(Error|⛔|BLOQUEADO)|No existe|no está visible/.test(sal)) return await parar(sal.slice(0, 200));
       enRepeticion = false; grabar(accionFinal, args, { ...r, pasos: r.pasos }); if (p.n) grabacion[grabacion.length - 1].n = p.n; if (p.t) grabacion[grabacion.length - 1].t = p.t; enRepeticion = true;
     }
-    try { ultimaImagen = (await api.accion("ver_pantalla", {}, {})).imagen || null; } catch {}
+    try { ultimaImagen = (await api.accion(a.__soloMenus ? "captura_pantalla" : "ver_pantalla", {}, {})).imagen || null; } catch {}
+    if (a.__soloMenus) return "Se intentó abrir la ruta de menús. Comprueba en la captura dónde estás. El resto del encargo sigue pendiente.";
     return `⚡ Hecho de corrido: ${pasos.length} pasos en ${Math.round((Date.now() - t0) / 1000)} s. Comprueba en la captura adjunta que el resultado es el correcto con los datos de este encargo; si está bien, terminar_tarea.`;
   } finally {
     enRepeticion = false;
@@ -408,6 +420,8 @@ let ultimoLoteSalida = new Set();
 
 // 💶 Cada paso reenvía el historial: solo la ÚLTIMA lectura de ventana va completa
 function compactarHistorial() {
+  const pantallas = historial.filter(i=>i.role==="user" && typeof i.content==="string" && i.content.startsWith("[Pantalla] "));
+  for (const p of pantallas.slice(0,-1)) p.content=p.content.split("\n[Controles Windows]")[0];
   const lecturas = historial.filter((i) => i.type === "function_call_output" && /^Ventana: «/.test(String(i.output)));
   lecturas.slice(0, -1).forEach((i) => {
     if (!String(i.output).includes("(lectura antigua omitida")) {
@@ -492,6 +506,7 @@ document.addEventListener("drop", (e) => { if (!$("chat").hidden) anadirImagenes
 
 async function hacerTarea(tarea, imagenes = [], opc = {}) {
   desatendido = opc.desatendido ? opc : null;
+  let fotoAnterior = null;
   const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
   grabacion = [];
   costeTarea = { eur: 0, pasos: 0, inicio: Date.now(), visto: false };
@@ -539,7 +554,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         signal: controlParo.signal,
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
-        body: JSON.stringify({ input: historial, tarea, tareaId, grabacion, moverPuntero: true, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
+        body: JSON.stringify({ input: historial, tarea, tareaId, grabacion, controlesWindows: CFG.plataforma === "win32", moverPuntero: true, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; err.pausa = r.status === 402 || r.status === 429 || r.status >= 500; throw err; }
@@ -566,7 +581,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
       if (Array.isArray(d.computadora) && d.computadora.length) {
         if (d.texto) { cerrarGrupoPasos(); pintarMensaje(d.texto, "agente"); }
         for (const cc of d.computadora) {
-          let rechazo = null;
+          let rechazo = null, origen = null;
           for (const accion of cc.acciones || []) {
             if (parado) break;
             acciones++;
@@ -582,6 +597,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
               r = await api.accion("pantalla", { accion }, { confirmado: true });
               (r.pasos || []).forEach(pasoVisible);
             }
+            origen = r.origen || null;
             const sal = String(r.salida || "");
             if (/^(⛔|BLOQUEADO)|BLOQUEADO POR SEGURIDAD|NECESITA_ADMIN/.test(sal)) {
               if (/NECESITA_ADMIN/.test(sal)) avisoAdmin(sal.match(/«([^»]+)»/)?.[1] || "ese programa");
@@ -591,8 +607,18 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
           }
           const cap = await api.accion("captura_pantalla", {}, {});
           if (/NECESITA_ADMIN/.test(String(cap.salida || ""))) avisoAdmin(String(cap.salida).match(/«([^»]+)»/)?.[1] || "ese programa");
+          const causa = String(rechazo || (!cap.imagen && cap.salida) || "");
+          const diagnostico = /NECESITA_ADMIN/.test(causa) ? "permiso"
+            : /cursor/i.test(causa) ? "cursor" : /cubre|encima/i.test(causa) ? "tapado"
+            : /desactualizada|cambió/i.test(causa) ? "desactualizada"
+            : /BLOQUEADO|⛔|permitido/i.test(causa) ? "bloqueado"
+            : rechazo ? "error" : !cap.imagen ? "sin_captura"
+            : fotoAnterior === cap.imagen && cc.acciones?.some(a=>/^(click|double_click)$/.test(a.type)) ? "sin_cambio" : "ok";
+          fotoAnterior = cap.imagen || null;
+          if (diagnostico !== "ok") pintarPaso("⚠️ " + (diagnostico==="sin_cambio" ? "La imagen sigue igual después del clic" : causa.slice(0,160) || "Sin captura"));
           historial.push({
             type: "computer_call_output",
+            ...(CFG.plataforma==="win32" ? {diagnostico, origen} : {}),
             call_id: cc.call_id,
             acknowledged_safety_checks: cc.comprobaciones || [],
             output: { type: "computer_screenshot", image_url: cap.imagen || PIXEL_VACIO },
@@ -621,6 +647,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         let args = {};
         try { args = JSON.parse(ll.arguments || "{}"); } catch {}
         if (ll.macro) args.__macro = ll.macro;
+        if (ll.soloMenus) args.__soloMenus = true;
         let salida;
         acciones++;
         try { salida = await ejecutarHerramienta(ll.name, args); }

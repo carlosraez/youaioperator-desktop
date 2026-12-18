@@ -1,0 +1,11 @@
+const assert=require("node:assert/strict");
+const {localizar}=require("../executor/controles");
+const menu={texto:"&Utilidades",origen:"menu",x:260,y:32,w:78,h:21};
+const ocr={...menu,origen:"ocr",x:267};
+for (const x of [226,263,330]) assert.equal(localizar([ocr,menu],{element:"Menú Utilidades",x,y:31}),menu);
+assert.equal(localizar([ocr],{element:"Utilidades",x:225,y:32}),ocr);
+assert.ok(localizar([ocr,ocr],{element:"Utilidades",x:225,y:32}).error);
+assert.ok(localizar([menu],{element:"Ficheros",x:260,y:31}).error);
+assert.ok(localizar([menu],{element:"Utilidades",x:260,y:190}).error);
+assert.equal(localizar([],{element:"Abrir",x:9,y:5}).origen,"visual");
+console.log("Menús nativos, OCR, duplicados, discrepancias y ruta visual OK");

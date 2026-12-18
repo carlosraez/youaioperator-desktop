@@ -15,6 +15,8 @@ const CAMPO_TARJETA = /\b(tarjeta|card|cvv|cvc|iban|n[uú]mero de cuenta|contras
 const PROGRAMA_PROHIBIDO = /(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|gpedit|taskschd|diskpart|format|reg|sc|net|netsh|bcdedit)(\.exe|\.msc)?$|\.(bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|reg|scr|hta)$/i; // los accesos directos (.lnk) se permiten: uia.ps1 comprueba a qué apuntan
 
 let ejecutor = null;
+const {localizar} = require("./controles");
+let controles = [];
 const VISION = new Set(["leer_ventana", "abrir_programa", "activar_ventana", "clic_posicion", "teclear"]);
 let ultima = { ventana: "", refs: new Map(), marcas: new Map() };
 // Lee las marcas «M12 tipo «texto»» de una captura para saber QUÉ se pulsa de verdad (seguridad)
@@ -165,7 +167,13 @@ async function ejecutarAccion(nombre, a = {}, opciones = {}) {
   if (nombre === "captura_pantalla") {
     if (!ejecutor) return noWindows();
     try {
+      controles = [];
       const r = await ejecutor.enviar("ver_pantalla", { limpia: true }, 25000);
+      if (Array.isArray(r.controles) && r.imagen) {
+        controles = r.controles;
+        const lineas=controles.map(c=>[c.origen,c.texto,c.x,c.y]);
+        if (lineas.length) r.contexto = (r.contexto || "") + "\n[Controles Windows] origen, etiqueta, x, y: " + JSON.stringify(lineas);
+      }
       const m = String(r.salida || "").match(/«([^»]+)»/);
       if (m) ultima = { ...ultima, ventana: m[1] };
       return { pasos: [], salida: String(r.salida || ""), imagen: r.imagen, contexto: r.contexto };
@@ -221,11 +229,25 @@ async function accionPantalla(acc, opciones = {}) {
   if (!ejecutor) return noWindows();
   const t = String(acc?.type || "");
   const op = { ...opciones, sinCaptura: true };
+  let punto;
+  if (process.platform==="win32" && ["move","click","double_click"].includes(t)) {
+    if (acc.etiquetaExacta) {
+      const hits = controles.filter(c=>c.texto===acc.etiquetaExacta);
+      const nativos = hits.filter(c=>c.origen==="menu");
+      const opciones = nativos.length ? nativos : hits;
+      if (opciones.length!==1) return {pasos:[],salida:"Error: menú ausente o ambiguo."};
+      acc={...acc,x:opciones[0].x,y:opciones[0].y,element:acc.etiquetaExacta};
+    }
+    if (!Number.isFinite(acc.x) || !Number.isFinite(acc.y)) return {pasos:[],salida:"Error: coordenadas inválidas."};
+    punto=localizar(controles,acc);
+    if (punto.error) return {pasos:[],salida:"Error: "+punto.error};
+    acc={...acc,x:punto.x,y:punto.y};
+  }
   if (t === "move") {
     if (!Number.isFinite(acc.x) || !Number.isFinite(acc.y)) return {pasos:[],salida:"Error: faltan coordenadas del puntero."};
     try {
       const r=await ejecutor.enviar("mover_puntero",{x:acc.x,y:acc.y});
-      return {pasos:["Moviendo el puntero sin pulsar"],salida:r.salida};
+      return {pasos:["Moviendo el puntero sin pulsar"],salida:r.salida,origen:punto?.origen};
     } catch (e) {return {pasos:[],salida:"Error: " + e.message};}
   }
   if (t === "screenshot") return { pasos: [], salida: "Hecho." };
@@ -235,7 +257,9 @@ async function accionPantalla(acc, opciones = {}) {
     // Programas antiguos (Aplifisa): leerlos por dentro los cuelga o los rompe («Acceso a memoria fallido»): solo la imagen
     const viejo = /aplifisa|contabilidad|gesti[oó]n fiscal|pcont|contcs|traspaso de datos|importaci[oó]n de (libro|apuntes)/i.test(String(ultima?.ventana || ""));
     const info = viejo ? { nombre: "", password: false } : await nombreEnPunto(x, y);
-    return ejecutarAccion("clic_posicion", { x, y, doble: t === "double_click", derecho: acc.button === "right", elemento: info.nombre || "un punto de la pantalla" }, op);
+    const elemento = [info.nombre,punto?.texto,acc.element].filter(Boolean).join(" · ") || "un punto de la pantalla";
+    const resultado = await ejecutarAccion("clic_posicion", {x,y,doble:t==="double_click",derecho:acc.button==="right",elemento},op);
+    return {...resultado,origen:punto?.origen};
   }
   if (t === "type") return ejecutarAccion("teclear", { texto: String(acc.text ?? ""), campo: "" }, op);
   if (t === "keypress") {

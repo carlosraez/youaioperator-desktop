@@ -562,7 +562,7 @@ ipcMain.handle("accion", async (_e, nombre, args, opciones) => {
   let infoCaptura = "";
   try {
     const resultado = await acciones.ejecutarAccion(n, args || {}, opciones || {});
-    if (n === "captura_pantalla") infoCaptura = resultado.contexto || (resultado.imagen ? "OK" : "sin imagen");
+    if (n === "captura_pantalla") infoCaptura = resultado.contexto?.split("\n")[0] || (resultado.imagen ? "OK" : "sin imagen");
     return resultado;
   }
   finally {

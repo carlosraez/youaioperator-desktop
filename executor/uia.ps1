@@ -14,6 +14,10 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class W32 {
+  [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetMenuString(IntPtr menu,uint pos,System.Text.StringBuilder text,int max,uint flags);
+  [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr h,IntPtr menu,uint pos,out RECT r);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -958,12 +962,45 @@ function Texto-Marcas($lineas, [string]$cabecera) {
 
 # 🖥️ Modo uso de ordenador (como Claude): se ve la PANTALLA entera donde está el programa, con sus
 # menús, desplegables, avisos y diálogos, no solo la foto de su ventana. Las coordenadas son las de esa pantalla.
+function Controles-Visibles($h,$mon,$k,$bmp) {
+  # Win32: las barras de menú clásicas se consultan sin recorrer el árbol UIA del programa.
+  try {
+    $menu = [W32]::GetMenu($h)
+    if ($menu -ne [IntPtr]::Zero) {
+      $n = [Math]::Min(40,[W32]::GetMenuItemCount($menu))
+      for ($j=0; $j -lt $n; $j++) {
+        $txt = New-Object System.Text.StringBuilder 128
+        $r = New-Object W32+RECT
+        if ([W32]::GetMenuString($menu,$j,$txt,128,1024) -le 0 -or ![W32]::GetMenuItemRect($h,$menu,$j,[ref]$r)) { continue }
+        $x = [int]((($r.Left+$r.Right)/2-$mon.Left)*$k)
+        $y = [int]((($r.Top+$r.Bottom)/2-$mon.Top)*$k)
+        if ($x -ge 0 -and $x -lt $bmp.Width -and $y -ge 0 -and $y -lt $bmp.Height -and $r.Right -gt $r.Left) {
+          @{origen="menu";texto=$txt.ToString().Replace('&','');x=$x;y=$y;w=[int](($r.Right-$r.Left)*$k);h=[int](($r.Bottom-$r.Top)*$k)}
+        }
+      }
+    }
+  } catch {}
+  # Lee la imagen antes de dibujar la cuadrícula. No extraer texto de otras ventanas.
+  foreach ($t in (Leer-Texto-Imagen $bmp)) {
+    if ($t.texto.Length -gt 64 -or $t.texto -notmatch '[a-zA-Z]') { continue }
+    $x = [int]($t.x+$t.w/2); $y = [int]($t.y+$t.h/2)
+    $pt = New-Object W32+POINT
+    $pt.X = [int]($mon.Left+$x/$k); $pt.Y = [int]($mon.Top+$y/$k)
+    $p1=0; $p2=0
+    [W32]::GetWindowThreadProcessId([W32]::WindowFromPoint($pt),[ref]$p1) | Out-Null
+    [W32]::GetWindowThreadProcessId($h,[ref]$p2) | Out-Null
+    if ($p1 -ne 0 -and $p1 -eq $p2) {
+      @{origen="ocr";texto=$t.texto;x=$x;y=$y;w=[int]$t.w;h=[int]$t.h}
+    }
+  }
+}
+
 function Ver-Pantalla-Completa([IntPtr]$h) {
   $script:Captura = $null
   $emergente = $false
   try { $emergente = [Emergentes]::Hay($h) } catch {}
   # Si hay un menú abierto no se toca nada (traer la ventana delante lo cerraría)
-  if (-not $emergente) { try { Activar $h; Start-Sleep -Milliseconds 250 } catch {} }
+  if (-not $emergente -and [W32]::GetForegroundWindow() -ne $h) { try { Activar $h; Start-Sleep -Milliseconds 250 } catch {} }
   $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
   $estado = Estado-Clic $h
   $bmp = New-Object System.Drawing.Bitmap $mon.Width, $mon.Height
@@ -989,6 +1026,9 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
     $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
     $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
   }
+  $controles = @()
+  try { $controles = @(Controles-Visibles $h $mon $k $bmp | Select-Object -First 65) } catch {}
+  if ((Estado-Clic $h) -ne $estado) { $bmp.Dispose(); throw "Cambió la ventana durante la lectura de controles. Vuelve a capturar." }
   # Cuadrícula tenue cada 100 px con su número: ayuda a la IA a calcular bien x e y (programas antiguos sin marcas)
   try {
     $gr = [System.Drawing.Graphics]::FromImage($bmp)
@@ -1003,7 +1043,7 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
   $script:Marcas = @{}
   $nombreV = Nombre-Ventana $h
   $img = A-Jpeg $bmp; $bmp.Dispose()
-  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; contexto = $contexto; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
+  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; contexto = $contexto; controles = $controles; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
 }
 
 # Ver como una persona: espera a que la pantalla se quede quieta, recuerda la anterior
@@ -1076,6 +1116,9 @@ function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
     $img = A-Jpeg $bmp; $bmp.Dispose()
     return @{ salida = "Captura de «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px)."; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
   }
+  $controles = @()
+  try { $controles = @(Controles-Visibles $h $mon $k $bmp | Select-Object -First 65) } catch {}
+  if ((Estado-Clic $h) -ne $estado) { $bmp.Dispose(); throw "Cambió la ventana durante la lectura de controles. Vuelve a capturar." }
   # Cuadrícula tenue cada 100 px con números: para lo que no tenga marca
   $gr = [System.Drawing.Graphics]::FromImage($bmp)
   $lapiz = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(60, 255, 0, 160)), 1

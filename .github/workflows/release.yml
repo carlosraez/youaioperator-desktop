@@ -21,6 +21,10 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run check
+      - run: node test/controles.cjs
+      - name: Comprobar posiciones en un menú nativo Win32
+        shell: powershell
+        run: ./test/menu.ps1
       - run: node prueba-windows.js
       # El ejecutor de Windows (PowerShell + C#) compila y responde a una orden real
       - name: Probar el ejecutor de Windows
