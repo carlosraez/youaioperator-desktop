@@ -30,6 +30,7 @@ async function tokenValido() {
   });
   const d = await r.json();
   if (!r.ok) {
+    if (r.status === 429 || r.status >= 500) throw new Error("No se pudo renovar la sesión. Inténtalo de nuevo en unos segundos.");
     await api.sesionBorrar();
     mostrarVista();
     throw new Error("La sesión ha caducado: vuelve a entrar");
@@ -123,20 +124,25 @@ function preguntar(texto, esConfirmacion) {
   return new Promise((resolver) => {
     if (trabajandoMini) salirMini();
     $("pregunta").hidden = false;
-    $("preguntaTexto").textContent = texto;
+    const acceso = !esConfirmacion && /contrase[ñn]a|identificaci[oó]n de usuario|inicia(?:r)? sesi[oó]n|credenciales|password/i.test(texto);
+    $("preguntaTexto").textContent = acceso ? "Tarea en pausa. Inicia sesión directamente en el programa. Cuando hayas entrado, pulsa el botón para continuar. No escribas la contraseña aquí." : texto;
+    $("preguntaInput").hidden=acceso;
+    $("preguntaResponder").textContent=acceso ? "Ya he entrado · continuar" : "Responder";
     $("preguntaInput").value = "";
     $("preguntaSi").hidden = !esConfirmacion;
     $("preguntaNo").hidden = !esConfirmacion;
     const fin = (respuesta) => {
+      $("preguntaInput").hidden=false;
+      $("preguntaResponder").textContent="Responder";
       $("pregunta").hidden = true;
       $("preguntaSi").onclick = $("preguntaNo").onclick = $("preguntaResponder").onclick = null;
-      if (trabajandoMini && !parado) setTimeout(entrarMini, 400);
+      if (trabajandoMini && !parado) setTimeout(()=>{if(trabajandoMini && !parado) entrarMini();},400);
       resolver(respuesta);
     };
     const extra = () => ($("preguntaInput").value.trim() ? ` Comentario del usuario: ${$("preguntaInput").value.trim()}` : "");
     $("preguntaSi").onclick = () => fin(`sí.${extra()}`);
     $("preguntaNo").onclick = () => fin(`no.${extra()}`);
-    $("preguntaResponder").onclick = () => fin(esConfirmacion ? `Respuesta del usuario: ${$("preguntaInput").value.trim() || "(sin texto)"}` : ($("preguntaInput").value.trim() || "(sin respuesta)"));
+    $("preguntaResponder").onclick = () => fin(acceso ? (parado ? "Cancelado" : "Ya he iniciado sesión directamente en el programa. Comprueba la ventana de nuevo.") : esConfirmacion ? `Respuesta del usuario: ${$("preguntaInput").value.trim() || "(sin texto)"}` : ($("preguntaInput").value.trim() || "(sin respuesta)"));
   });
 }
 
@@ -156,7 +162,7 @@ function confirmarAccion(detalle) {
       $("preguntaInput").hidden = false;
       $("preguntaResponder").textContent = "Responder";
       $("preguntaSi").onclick = $("preguntaNo").onclick = $("preguntaResponder").onclick = null;
-      if (trabajandoMini && !parado) setTimeout(entrarMini, 400);
+      if (trabajandoMini && !parado) setTimeout(()=>{if(trabajandoMini && !parado) entrarMini();},400);
       resolver(v);
     };
     $("preguntaSi").onclick = () => fin(true);
@@ -179,16 +185,11 @@ class Duda extends Error { constructor(p) { super(p); this.pregunta = String(p |
 // y, la próxima vez, se repite de corrido sin preguntarle a la IA en cada clic (solo al principio y al final).
 const PIXEL_VACIO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 let grabacion = [];
-// 🛡️ El programa va como administrador: un botón para reiniciar YouAI igual (una sola vez; después arranca siempre así)
 let avisoAdminMostrado = false;
 function avisoAdmin(programa) {
   if (avisoAdminMostrado) return;
   avisoAdminMostrado = true;
-  const m = pintarMensaje(`🛡️ **${programa}** funciona «como administrador» y Windows no me deja verlo ni tocarlo si yo no voy igual.\n\nPulsa el botón: me reinicio como administrador (Windows te preguntará «¿Permitir cambios?» → **Sí**). Solo hace falta una vez: a partir de ahora arrancaré siempre así. Luego escríbeme «sigue».`, "agente");
-  botonesEn(m, [["Reiniciar como administrador", "principal", async () => {
-    try { localStorage.setItem("youai_pendiente", JSON.stringify({ convId, cuando: Date.now(), tarea: String(convTitulo || "").slice(0, 80) })); } catch {}
-    await api.reiniciarAdmin();
-  }]]);
+  pintarMensaje(`Windows ha denegado el acceso a **${programa}**. Comprueba que YouAI y el programa se ejecutan en la misma sesión y con los mismos permisos. Si usas unidades de red, comprueba que estén disponibles en esa sesión.`, "agente");
 }
 // ✍️ Lo que escribes MIENTRAS trabaja: se le pasa en el siguiente paso, sin pararle (como decírselo a un compañero)
 let mensajesEnMarcha = [];
@@ -249,7 +250,7 @@ function sustituir(v, datos, faltan) {
 async function marcasPorTexto() {
   const r = await api.accion("ver_pantalla", {}, {});
   const m = new Map();
-  for (const x of String(r.salida || "").matchAll(/^M(\d+) \S+ «([^»]*)»/gm)) if (!m.has(x[2])) m.set(x[2], Number(x[1]));
+  for (const x of String(r.salida || "").matchAll(/^M(\d+) \S+ «([^»]*)»/gm)) m.set(x[2], m.has(x[2]) ? null : Number(x[1]));
   return m;
 }
 async function repetirAprendido(a) {
@@ -262,12 +263,13 @@ async function repetirAprendido(a) {
   enRepeticion = true;
   const t0 = Date.now();
   try {
+    let imagenMenu;
     for (let i = 0; i < pasos.length; i++) {
       const p = pasos[i];
       const h = p.h;
       let args = JSON.parse(JSON.stringify(p.a || {}));
       const parar = async (motivo) => {
-        try { ultimaImagen = (await api.accion("ver_pantalla", { silencioso: true }, {})).imagen || null; } catch {}
+        try { ultimaImagen = (await api.accion(a.__soloMenus ? "captura_pantalla" : "ver_pantalla", { silencioso: true }, {})).imagen || null; } catch {}
         return `⚡ Repetición parada en el paso ${i + 1} de ${pasos.length} (${h}${p.n ? ` «${p.n}»` : ""}): ${motivo}. Hechos ${i} pasos. Mira la captura y sigue tú a mano desde ahí; al terminar, apunta otra vez la tarea en terminar_tarea para mejorarla.`;
       };
       if (parado) return `Parado por el usuario en el paso ${i + 1}.`;
@@ -281,6 +283,16 @@ async function repetirAprendido(a) {
         args = { id: Number(hit[1]) };
       }
       let accionFinal = h;
+      if (a.__soloMenus) {
+        const cap = await api.accion("captura_pantalla", {}, {});
+        if (parado || cap.imagen===imagenMenu) return await parar("no se ha confirmado el cambio de menú");
+        imagenMenu=cap.imagen;
+        if (!cap.imagen || !p.n || h!=="clic_posicion") return await parar("no hay una opción verificable");
+        const r = await api.accion("pantalla", {accion:{type:"click",etiquetaExacta:p.n}}, {});
+        if (r.confirmar || !["menu","ocr"].includes(r.origen) || /^(Error|⛔|BLOQUEADO)/.test(r.salida || "")) return await parar("no se pudo verificar el menú o necesita permiso");
+        (r.pasos||[]).forEach(pasoVisible);
+        continue;
+      }
       if ((h === "clic" || h === "doble_clic" || h === "escribir") && p.n) {
         const L = String((await api.accion("leer_ventana", { buscar: p.n }, {})).salida || "");
         const refs = [...L.matchAll(/\[(\d+)\][^«\n]*«([^»]*)»/g)];
@@ -292,7 +304,7 @@ async function repetirAprendido(a) {
       if (h === "clic_posicion" && args.marca) {
         const m = p.n ? (await marcasPorTexto()).get(p.n) : null;
         if (m) args.marca = m;
-        else if (args.x != null && args.y != null) delete args.marca;
+
         else return await parar(`no encuentro «${p.n || "el elemento"}» en la pantalla`);
       }
       if (h === "rellenar_pantalla" && Array.isArray(args.pasos) && args.pasos.some((x) => x?.marca)) {
@@ -303,7 +315,7 @@ async function repetirAprendido(a) {
           const txt = p.t?.[j];
           const nuevo = txt ? mm.get(txt) : null;
           if (nuevo) x.marca = nuevo;
-          else if (x.x != null && x.y != null) delete x.marca;
+
           else return await parar(`no encuentro «${txt || x.elemento || "un campo"}» en la pantalla`);
         }
       }
@@ -315,7 +327,8 @@ async function repetirAprendido(a) {
       if (/^(Error|⛔|BLOQUEADO)|No existe|no está visible/.test(sal)) return await parar(sal.slice(0, 200));
       enRepeticion = false; grabar(accionFinal, args, { ...r, pasos: r.pasos }); if (p.n) grabacion[grabacion.length - 1].n = p.n; if (p.t) grabacion[grabacion.length - 1].t = p.t; enRepeticion = true;
     }
-    try { ultimaImagen = (await api.accion("ver_pantalla", {}, {})).imagen || null; } catch {}
+    try { ultimaImagen = (await api.accion(a.__soloMenus ? "captura_pantalla" : "ver_pantalla", {}, {})).imagen || null; } catch {}
+    if (a.__soloMenus) return "Se intentó abrir la ruta de menús. Comprueba en la captura dónde estás. El resto del encargo sigue pendiente.";
     return `⚡ Hecho de corrido: ${pasos.length} pasos en ${Math.round((Date.now() - t0) / 1000)} s. Comprueba en la captura adjunta que el resultado es el correcto con los datos de este encargo; si está bien, terminar_tarea.`;
   } finally {
     enRepeticion = false;
@@ -407,6 +420,8 @@ let ultimoLoteSalida = new Set();
 
 // 💶 Cada paso reenvía el historial: solo la ÚLTIMA lectura de ventana va completa
 function compactarHistorial() {
+  const pantallas = historial.filter(i=>i.role==="user" && typeof i.content==="string" && i.content.startsWith("[Pantalla] "));
+  for (const p of pantallas.slice(0,-1)) p.content=p.content.split("\n[Controles Windows]")[0];
   const lecturas = historial.filter((i) => i.type === "function_call_output" && /^Ventana: «/.test(String(i.output)));
   lecturas.slice(0, -1).forEach((i) => {
     if (!String(i.output).includes("(lectura antigua omitida")) {
@@ -491,6 +506,8 @@ document.addEventListener("drop", (e) => { if (!$("chat").hidden) anadirImagenes
 
 async function hacerTarea(tarea, imagenes = [], opc = {}) {
   desatendido = opc.desatendido ? opc : null;
+  avisoAdminMostrado = false;
+  let fotoAnterior = null;
   const tareaId = `${convId || "t"}-${Date.now().toString(36)}`; // cada encargo cuenta una vez como "tarea hecha"
   grabacion = [];
   costeTarea = { eur: 0, pasos: 0, inicio: Date.now(), visto: false };
@@ -538,7 +555,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         signal: controlParo.signal,
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenValido()}` },
-        body: JSON.stringify({ input: historial, tarea, tareaId, grabacion, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
+        body: JSON.stringify({ input: historial, tarea, tareaId, grabacion, controlesWindows: CFG.plataforma === "win32", moverPuntero: true, modoTexto: true, entorno: "escritorio", sistema: CFG.plataforma === "darwin" ? "mac" : "windows", navegador: chromeConectado }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { const err = new Error(d.error || `Error ${r.status}`); err.comprar = r.status === 402; err.pausa = r.status === 402 || r.status === 429 || r.status >= 500; throw err; }
@@ -565,7 +582,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
       if (Array.isArray(d.computadora) && d.computadora.length) {
         if (d.texto) { cerrarGrupoPasos(); pintarMensaje(d.texto, "agente"); }
         for (const cc of d.computadora) {
-          let rechazo = null;
+          let rechazo = null, origen = null;
           for (const accion of cc.acciones || []) {
             if (parado) break;
             acciones++;
@@ -581,21 +598,40 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
               r = await api.accion("pantalla", { accion }, { confirmado: true });
               (r.pasos || []).forEach(pasoVisible);
             }
+            origen = r.origen || null;
             const sal = String(r.salida || "");
+            if (sal.includes("ACCESO_LOCAL:")) {
+              const texto="Inicia sesión directamente en Aplifisa y confirma cuando hayas entrado.";
+              if (desatendido) { dudaPendiente=texto; parado=true; }
+              else await preguntar(texto,false);
+              rechazo="Acción cancelada en la identificación. Revisa las ventanas y comprueba el acceso antes de continuar.";
+              break;
+            }
             if (/^(⛔|BLOQUEADO)|BLOQUEADO POR SEGURIDAD|NECESITA_ADMIN/.test(sal)) {
               if (/NECESITA_ADMIN/.test(sal)) avisoAdmin(sal.match(/«([^»]+)»/)?.[1] || "ese programa");
               rechazo = sal.slice(0, 400); break;
             }
             if (/^Error:/.test(sal)) { rechazo = sal.slice(0, 400); break; }
           }
-          const cap = await api.accion("captura_pantalla", {}, {});
+          const cap = parado ? {salida:"Tarea en pausa."} : await api.accion("captura_pantalla", {}, {});
           if (/NECESITA_ADMIN/.test(String(cap.salida || ""))) avisoAdmin(String(cap.salida).match(/«([^»]+)»/)?.[1] || "ese programa");
+          const causa = String(rechazo || (!cap.imagen && cap.salida) || "");
+          const diagnostico = /NECESITA_ADMIN/.test(causa) ? "permiso"
+            : /cursor/i.test(causa) ? "cursor" : /cubre|encima/i.test(causa) ? "tapado"
+            : /desactualizada|cambió/i.test(causa) ? "desactualizada"
+            : /BLOQUEADO|⛔|permitido/i.test(causa) ? "bloqueado"
+            : rechazo ? "error" : !cap.imagen ? "sin_captura"
+            : fotoAnterior === cap.imagen && cc.acciones?.some(a=>/^(click|double_click)$/.test(a.type)) ? "sin_cambio" : "ok";
+          fotoAnterior = cap.imagen || null;
+          if (diagnostico !== "ok") pintarPaso("⚠️ " + (diagnostico==="sin_cambio" ? "La imagen sigue igual después del clic" : causa.slice(0,160) || "Sin captura"));
           historial.push({
             type: "computer_call_output",
+            ...(CFG.plataforma==="win32" ? {diagnostico, origen} : {}),
             call_id: cc.call_id,
             acknowledged_safety_checks: cc.comprobaciones || [],
             output: { type: "computer_screenshot", image_url: cap.imagen || PIXEL_VACIO },
           });
+          if (cap.contexto && cap.imagen) historial.push({role:"user", content:"[Pantalla] " + cap.contexto});
           if (rechazo || !cap.imagen) historial.push({ role: "user", content: rechazo || `(No se pudo hacer la captura: ${String(cap.salida || "").slice(0, 300)})` });
         }
         // Solo las 2 últimas capturas van enteras (ahorro)
@@ -619,6 +655,7 @@ async function hacerTarea(tarea, imagenes = [], opc = {}) {
         let args = {};
         try { args = JSON.parse(ll.arguments || "{}"); } catch {}
         if (ll.macro) args.__macro = ll.macro;
+        if (ll.soloMenus) args.__soloMenus = true;
         let salida;
         acciones++;
         try { salida = await ejecutarHerramienta(ll.name, args); }
@@ -1248,7 +1285,7 @@ $("formLogin").onsubmit = async (e) => {
     $("entrar").disabled = false;
   }
 };
-// Continuar con Google: se entra en droprag.ai con el navegador y la app recibe la sesión
+// Continuar con Google: se entra en youaioperator.com con el navegador y la app recibe la sesión
 $("google").onclick = async () => {
   $("errorLogin").hidden = true;
   $("google").disabled = true;
@@ -2287,8 +2324,9 @@ api.compartir($("opCompartir").checked);
 $("opCompartir").onchange = () => { api.compartir($("opCompartir").checked); try { localStorage.setItem("youai_compartir", $("opCompartir").checked ? "si" : "no"); } catch {} };
 let avisoEspera = null;
 api.alEsperar((v) => {
-  if (v && !avisoEspera) avisoEspera = pintarMensaje("✋ **Estás usando el ordenador.** No te quito el ratón: en cuanto lo sueltes unos segundos, sigo yo.", "agente");
-  if (!v && avisoEspera) { avisoEspera.remove(); avisoEspera = null; }
+  if (avisoEspera) { avisoEspera.remove(); avisoEspera=null; }
+  if (v) avisoEspera = pintarMensaje(v==="bloqueado" ? "⏸️ Sesión bloqueada. Retomaré la tarea cuando se desbloquee." : "✋ **Estás usando el ordenador.** No te quito el ratón: en cuanto lo sueltes unos segundos, sigo yo.", "agente");
+
 });
 
 

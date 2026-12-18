@@ -60,7 +60,7 @@ contextBridge.exposeInMainWorld("droprag", {
   resetLocal: () => ipcRenderer.invoke("reset:local"),
   elegirDocumentos: () => ipcRenderer.invoke("elegir:documentos"),
   compartir: (v) => ipcRenderer.invoke("compartir", v),
-  alEsperar: (cb) => ipcRenderer.on("operador:esperando", (_e, v) => cb(!!v)),
+  alEsperar: (cb) => ipcRenderer.on("operador:esperando", (_e, v) => cb(v)),
   observarEstado: () => ipcRenderer.invoke("observar:estado"),
   observarActivar: (v) => ipcRenderer.invoke("observar:activar", v),
   observarBorrar: () => ipcRenderer.invoke("observar:borrar"),

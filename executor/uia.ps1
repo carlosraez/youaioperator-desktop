@@ -14,6 +14,10 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class W32 {
+  [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetMenuString(IntPtr menu,uint pos,System.Text.StringBuilder text,int max,uint flags);
+  [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr h,IntPtr menu,uint pos,out RECT r);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -21,6 +25,7 @@ public static class W32 {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
@@ -58,7 +63,7 @@ $script:soyAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.Win
 function Comprobar-Permisos([IntPtr]$h) {
   if ($script:soyAdmin) { return }
   if ([W32]::Elevado($h)) {
-    throw "NECESITA_ADMIN: «$(Nombre-Ventana $h)» se está ejecutando como ADMINISTRADOR y Windows no deja que otro programa lo vea, le haga clic ni escriba en él. Dile al usuario que pulse el botón «Reiniciar como administrador» que le aparece (solo hace falta una vez) y para aquí."
+    throw "NECESITA_ADMIN: «$(Nombre-Ventana $h)» no permite acceder a esta ventana. Comprueba que ambas aplicaciones están en la misma sesión y con el mismo nivel de permisos. No intentes pulsar en ella."
   }
 }
 
@@ -113,6 +118,10 @@ function Activar([IntPtr]$h) {
 function Seguir-Foco {
   $f = [W32]::GetForegroundWindow()
   if ($f -ne [IntPtr]::Zero -and $f -ne $propia -and $f -ne $script:objetivo) {
+    $antes=0; $despues=0
+    [W32]::GetWindowThreadProcessId($script:objetivo,[ref]$antes) | Out-Null
+    [W32]::GetWindowThreadProcessId($f,[ref]$despues) | Out-Null
+    if (!$antes -or $antes -ne $despues) { return " Otra aplicación tomó el foco. Comprueba las ventanas." }
     $script:objetivo = $f
     return " Ahora la ventana activa es «$(Nombre-Ventana $f)»: léela con leer_ventana."
   }
@@ -197,23 +206,63 @@ function Accesos-Escritorio {
   return (($l | Select-Object -Unique -First 40) -join ', ')
 }
 
+# Pcont comprueba la letra de la unidad. Nunca crear mapeos ni adivinar un servidor.
+function Ruta-Pcont([string]$ruta, $unidades) {
+  if ($ruta -notmatch '(?i)^\\\\.*\\pcont\.exe$') {return $ruta}
+  if ($ruta -match '(^|\\)\.{1,2}(\\|$)') {throw "RED_PCONT: ruta ambigua."}
+  $opciones=@()
+  foreach($u in $unidades) {
+    $base=([string]$u.red).TrimEnd('\')+'\'
+    if ($u.letra -match '^[A-Za-z]:$' -and $base.StartsWith('\\') -and $ruta.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) {
+      $opciones+=([string]$u.letra+'\'+$ruta.Substring($base.Length))
+    }
+  }
+  if ($opciones.Count -ne 1) {throw "RED_PCONT: no hay una unidad de red única para Pcont en esta sesión. Usa el acceso directo habitual del usuario. No abras otra copia por ruta UNC."}
+  return $opciones[0]
+}
+function Ruta-Pcont-Activa([string]$ruta) {
+  $lista=@()
+  $red=(New-Object -ComObject WScript.Network).EnumNetworkDrives()
+  $total=try { $red.Count() } catch { $red.Count }
+  for ($i=0;$i -lt $total;$i+=2) { $lista+=@{letra=$red.Item($i);red=$red.Item($i+1)} }
+  $r=Ruta-Pcont $ruta $lista
+  if (!(Test-Path -LiteralPath $r -PathType Leaf)) { throw "RED_PCONT: la unidad conectada no contiene Pcont. Comprueba el acceso directo habitual." }
+  return $r
+}
+
 function Abrir-Programa($nombre) {
   $antes = [W32]::GetForegroundWindow()
+  if ($nombre -match '^(pcont|pcont\.exe|pcont\.lnk)$') {
+    $ruta=Buscar-Acceso 'Pcont'
+    if (!$ruta -or $ruta -notmatch '[\\/]Pcont\.(lnk|exe)$') { throw "RED_PCONT: no encuentro el acceso directo exacto de Pcont." }
+    $nombre=$ruta
+  }
+  if ($nombre -match '^\\\\.*\\pcont\.exe$') { $nombre=Ruta-Pcont-Activa $nombre }
   try {
     if ([string]$nombre -match '\.lnk$') {
       # Acceso directo (p. ej. «Pcont» de Aplifisa): se mira a qué apunta y se abre a través del Explorador de Windows,
       # para que arranque como el usuario normal y vea las unidades de red (X:, W:…). Abierto desde aquí (como
       # administrador) programas como Aplifisa se quejan de que «deben iniciarse desde una unidad de red».
-      $destino = (New-Object -ComObject WScript.Shell).CreateShortcut($nombre).TargetPath
+      $atajo = (New-Object -ComObject WScript.Shell).CreateShortcut($nombre)
+      $destino = $atajo.TargetPath
       if ($destino -match '(^|[\\/])(cmd|powershell|pwsh|wt|bash|wsl|regedit|mmc|diskpart|reg|net|netsh|bcdedit)(\.exe)?$|\.(bat|cmd|ps1|vbs|js|wsf|msi|reg|scr|hta)$') {
         throw "BLOQUEADO: el acceso directo apunta a «$destino» (consola o script)."
       }
-      Start-Process -FilePath "explorer.exe" -ArgumentList ('"' + $nombre + '"') -ErrorAction Stop
+      if ($destino -match '^\\\\.*\\pcont\.exe$') {
+        $r=Ruta-Pcont-Activa $destino
+        $op=@{FilePath=$r;WorkingDirectory=(Split-Path -Parent $r);ErrorAction="Stop"}
+        if ($atajo.Arguments) { $op.ArgumentList=$atajo.Arguments }
+        Start-Process @op
+      } else {
+        Start-Process -FilePath "explorer.exe" -ArgumentList ('"' + $nombre + '"') -ErrorAction Stop
+      }
+    } elseif ($nombre -match '^[A-Za-z]:\\.*pcont\.exe$' -and [IO.Path]::GetFileName($nombre) -eq 'pcont.exe') {
+      Start-Process -FilePath $nombre -WorkingDirectory (Split-Path -Parent $nombre) -ErrorAction Stop
     } else {
       Start-Process -FilePath $nombre -ErrorAction Stop
     }
   } catch {
-    if ("$($_.Exception.Message)" -like 'BLOQUEADO*') { throw }
+    if ("$($_.Exception.Message)" -match '^(BLOQUEADO|RED_PCONT)' -or $nombre -match '[\\/]pcont\.(exe|lnk)$' -or $destino -match '[\\/]pcont\.exe$') { throw }
     $acceso = Buscar-Acceso $nombre
     if (-not $acceso) {
       throw "No encuentro «$nombre» para abrirlo. Accesos del Escritorio: $(Accesos-Escritorio). Si lo que te enseñaron fue pinchar un icono, haz eso: screenshot y doble clic en el icono (o abre la ruta exacta que aprendiste)."
@@ -431,7 +480,24 @@ function Clic($ref, [bool]$doble) {
 }
 
 # Clic en una posición de la última captura (para programas que no nombran sus botones)
-function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
+function Estado-Clic([IntPtr]$h) {
+  $r = New-Object W32+RECT
+  if (-not [W32]::GetWindowRect($h, [ref]$r)) { throw "Ventana no disponible. Vuelve a capturar." }
+  $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $frente = [W32]::GetForegroundWindow()
+  $menu = [Emergentes]::Hay($h)
+  $mapa = ([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName):$($_.Bounds)" }) -join ";"
+  return "$mapa|$frente|$menu|$mon|$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
+}
+
+function Verificar-Identificacion([IntPtr]$h) {
+  $titulo=Nombre-Ventana $h
+  if ($titulo -match 'identificaci[oó]n de usuario' -and ($titulo -match 'aplifisa|teamsystem|pcont' -or (Get-Process -Id ([VentanasRapidas]::Proceso($h)) -ErrorAction SilentlyContinue).ProcessName -match 'pcont|aplifisa')) {
+    throw "ACCESO_LOCAL: identificación de usuario de Aplifisa. No pulses Iniciar ni escribas datos. Pide al usuario iniciar sesión en Aplifisa y confirmar al terminar."
+  }
+}
+
+function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca, [bool]$soloMover = $false) {
   $c = $script:Captura
   if ($null -eq $c) { throw "Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen." }
   if ($c.h -ne (Objetivo)) { throw "La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla." }
@@ -442,12 +508,27 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
     $sx = $m.sx; $sy = $m.sy; $x = "M$marca"; $y = $m.texto
   } else {
     $px = [double]$x; $py = [double]$y
-    if ($px -lt 0 -or $py -lt 0 -or $px -gt $c.w -or $py -gt $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
+    if ($px -lt 0 -or $py -lt 0 -or $px -ge $c.w -or $py -ge $c.al) { throw "Coordenadas fuera de la imagen ($($c.w)×$($c.al))." }
     $sx = [int]($c.x + $px / $c.k); $sy = [int]($c.y + $py / $c.k)
   }
   Comprobar-Permisos $c.h
-  Activar $c.h
-  [W32]::SetCursorPos($sx, $sy) | Out-Null
+  if ($c.pantalla) {
+    if ($c.usada -or (Estado-Clic $c.h) -ne $c.estado) { throw "Captura desactualizada. Vuelve a capturar antes del clic." }
+    $c.usada = $true
+  } else { Activar $c.h }
+  if ($soloMover) {
+    $antes = New-Object W32+POINT
+    $antes.X = $sx; $antes.Y = $sy
+    $destino = [W32]::WindowFromPoint($antes)
+    $procA = 0; $procB = 0
+    [W32]::GetWindowThreadProcessId($destino,[ref]$procA) | Out-Null
+    [W32]::GetWindowThreadProcessId($c.h,[ref]$procB) | Out-Null
+    if ($procA -eq 0 -or $procA -ne $procB) { throw "Otra ventana cubre el punto. Vuelve a capturar." }
+    if (-not [W32]::SetCursorPos($sx,$sy)) { throw "No se pudo mover el cursor." }
+    Start-Sleep -Milliseconds 250
+    return "Cursor movido sin pulsar."
+  }
+  if (-not [W32]::SetCursorPos($sx, $sy)) { throw "Windows no pudo colocar el cursor. Vuelve a capturar." }
   Start-Sleep -Milliseconds 80
   # ¿Qué hay de verdad bajo el ratón? Si otra ventana tapa el punto, no se hace clic a ciegas
   $pt = New-Object W32+POINT; $pt.X = $sx; $pt.Y = $sy
@@ -457,12 +538,20 @@ function Clic-Posicion($x, $y, [bool]$doble, [bool]$derecho, $marca) {
     [W32]::GetWindowThreadProcessId($debajo, [ref]$pidA) | Out-Null
     [W32]::GetWindowThreadProcessId($c.h, [ref]$pidB) | Out-Null
     if ($pidA -ne $pidB) {
+      if ($c.pantalla) { throw "Otra aplicación cubre el punto. Vuelve a capturar." }
       Activar $c.h
       Start-Sleep -Milliseconds 150
       $debajo = [W32]::GetAncestor([W32]::WindowFromPoint($pt), 2)
       [W32]::GetWindowThreadProcessId($debajo, [ref]$pidA) | Out-Null
       if ($pidA -ne $pidB) { throw "En ese punto hay otra ventana encima («$(Nombre-Ventana $debajo)»), no la de trabajo. Activa la ventana correcta con activar_ventana o maximízala y vuelve a mirar con ver_pantalla." }
     }
+  }
+  if ($c.pantalla -and ($debajo -eq [IntPtr]::Zero -or (Estado-Clic $c.h) -ne $c.estado)) {
+    throw "Cambió la ventana o el menú. Vuelve a capturar."
+  }
+  $cursor = New-Object W32+POINT
+  if (-not [W32]::GetCursorPos([ref]$cursor) -or $cursor.X -ne $sx -or $cursor.Y -ne $sy) {
+    throw "El cursor se desplazó. Clic cancelado. Vuelve a capturar."
   }
   $abajo = if ($derecho) { 0x8 } else { 0x2 }; $arriba = if ($derecho) { 0x10 } else { 0x4 }
   $veces = if ($doble) { 2 } else { 1 }
@@ -505,8 +594,10 @@ public static class Teclado {
     a[1].type = 1; a[1].u.ki.wVk = vk; a[1].u.ki.dwFlags = 2;
     Enviar(a);
   }
-  public static void Escribir(string t, int pausaMs) {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  public static void Escribir(string t, int pausaMs, IntPtr destino) {
     foreach (char c in t) {
+      if (destino == IntPtr.Zero || GetForegroundWindow() != destino) throw new InvalidOperationException("Cambio de ventana. Escritura interrumpida. Verifica el texto parcial.");
       if (c == '\r') continue;
       if (c == '\n') { Tecla(0x0D); Thread.Sleep(pausaMs); continue; }
       if (c == '\t') { Tecla(0x09); Thread.Sleep(pausaMs); continue; }
@@ -532,11 +623,18 @@ public static class Teclado {
 }
 "@
 
+function Exigir-Foco {
+  if ($script:objetivo -eq [IntPtr]::Zero -or [W32]::GetForegroundWindow() -ne $script:objetivo) {
+    throw "Cambió la ventana activa. Teclado cancelado. Vuelve a capturar antes de continuar."
+  }
+}
+
 function Teclear([string]$t) {
+  Exigir-Foco
   Comprobar-Permisos (Objetivo)
   try { $f = $AE::FocusedElement; if ($f -and $f.Current.IsPassword) { throw "BLOQUEADO POR SEGURIDAD: el campo activo es de contraseña. Las contraseñas las escribe el usuario." } } catch { if ("$_" -match 'BLOQUEADO') { throw } }
-  Activar (Objetivo)
-  if ($t.Length -le 400) { [Teclado]::Escribir($t, 30); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
+  Exigir-Foco
+  if ($t.Length -le 400) { [Teclado]::Escribir($t, 30, $script:objetivo); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $t }
   return "Escrito en el campo activo." + (Seguir-Foco) + " Comprueba el resultado con ver_pantalla."
 }
 
@@ -547,8 +645,9 @@ function Pegar-Texto([string]$t) {
   for ($i = 0; $i -lt 6 -and -not $ok; $i++) {
     try { [System.Windows.Forms.Clipboard]::SetText($t); $ok = $true } catch { Start-Sleep -Milliseconds 150 }
   }
-  if (-not $ok) { [Teclado]::Escribir($t, 8); Start-Sleep -Milliseconds 150; return }
+  if (-not $ok) { [Teclado]::Escribir($t, 8, $script:objetivo); Start-Sleep -Milliseconds 150; return }
   Start-Sleep -Milliseconds 80
+  Exigir-Foco
   [System.Windows.Forms.SendKeys]::SendWait("^v")
   Start-Sleep -Milliseconds 250
 }
@@ -578,10 +677,12 @@ function Escribir($ref, [string]$texto, [bool]$borrar) {
   }
   Start-Sleep -Milliseconds 150
   if ($borrar) {
+    Exigir-Foco
     [System.Windows.Forms.SendKeys]::SendWait("^a"); Start-Sleep -Milliseconds 80
+    Exigir-Foco
     [System.Windows.Forms.SendKeys]::SendWait("{DEL}"); Start-Sleep -Milliseconds 80
   }
-  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 30); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
+  if ($texto.Length -le 400) { [Teclado]::Escribir($texto, 30, $script:objetivo); Start-Sleep -Milliseconds 150 } else { Pegar-Texto $texto }
   $v = Valor-De $e
   $comp = if ($null -ne $v) { " Valor actual del campo: `"$v`"." } else { " Comprueba el resultado con leer_ventana." }
   return "Escrito en [$ref] «$($e.Current.Name)».$comp"
@@ -597,6 +698,7 @@ $TECLAS = @{
 }
 
 function Pulsar-Tecla([string]$tecla) {
+  Exigir-Foco
   Comprobar-Permisos (Objetivo)
   $partes = @($tecla -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
   if ($partes.Count -eq 0) { throw "Tecla vacía." }
@@ -629,7 +731,7 @@ function Pulsar-Tecla([string]$tecla) {
   elseif ($kl -match '^f([1-9]|1[0-2])$') { $cod = "{F$($Matches[1])}" }
   elseif ($k.Length -eq 1) { $cod = if ('+^%~(){}[]'.Contains($k)) { "{$k}" } else { $kl } }
   else { throw "Tecla no reconocida: $k" }
-  Activar (Objetivo)
+  Exigir-Foco
   [System.Windows.Forms.SendKeys]::SendWait("$mods$cod")
   Start-Sleep -Milliseconds 500
   return "Pulsado $tecla." + (Seguir-Foco)
@@ -924,16 +1026,62 @@ function Texto-Marcas($lineas, [string]$cabecera) {
 
 # 🖥️ Modo uso de ordenador (como Claude): se ve la PANTALLA entera donde está el programa, con sus
 # menús, desplegables, avisos y diálogos, no solo la foto de su ventana. Las coordenadas son las de esa pantalla.
+function Controles-Visibles($h,$mon,$k,$bmp) {
+  # Win32: las barras de menú clásicas se consultan sin recorrer el árbol UIA del programa.
+  try {
+    $menu = [W32]::GetMenu($h)
+    if ($menu -ne [IntPtr]::Zero) {
+      $n = [Math]::Min(40,[W32]::GetMenuItemCount($menu))
+      for ($j=0; $j -lt $n; $j++) {
+        $txt = New-Object System.Text.StringBuilder 128
+        $r = New-Object W32+RECT
+        if ([W32]::GetMenuString($menu,$j,$txt,128,1024) -le 0 -or ![W32]::GetMenuItemRect($h,$menu,$j,[ref]$r)) { continue }
+        $x = [int]((($r.Left+$r.Right)/2-$mon.Left)*$k)
+        $y = [int]((($r.Top+$r.Bottom)/2-$mon.Top)*$k)
+        if ($x -ge 0 -and $x -lt $bmp.Width -and $y -ge 0 -and $y -lt $bmp.Height -and $r.Right -gt $r.Left) {
+          @{origen="menu";texto=$txt.ToString().Replace('&','');x=$x;y=$y;w=[int](($r.Right-$r.Left)*$k);h=[int](($r.Bottom-$r.Top)*$k)}
+        }
+      }
+    }
+  } catch {}
+  # Lee la imagen antes de dibujar la cuadrícula. No extraer texto de otras ventanas.
+  foreach ($t in (Leer-Texto-Imagen $bmp)) {
+    if ($t.texto.Length -gt 64 -or $t.texto -notmatch '[a-zA-Z]') { continue }
+    $x = [int]($t.x+$t.w/2); $y = [int]($t.y+$t.h/2)
+    $pt = New-Object W32+POINT
+    $pt.X = [int]($mon.Left+$x/$k); $pt.Y = [int]($mon.Top+$y/$k)
+    $p1=0; $p2=0
+    [W32]::GetWindowThreadProcessId([W32]::WindowFromPoint($pt),[ref]$p1) | Out-Null
+    [W32]::GetWindowThreadProcessId($h,[ref]$p2) | Out-Null
+    if ($p1 -ne 0 -and $p1 -eq $p2) {
+      @{origen="ocr";texto=$t.texto;x=$x;y=$y;w=[int]$t.w;h=[int]$t.h}
+    }
+  }
+}
+
 function Ver-Pantalla-Completa([IntPtr]$h) {
+  $script:Captura = $null
   $emergente = $false
   try { $emergente = [Emergentes]::Hay($h) } catch {}
   # Si hay un menú abierto no se toca nada (traer la ventana delante lo cerraría)
-  if (-not $emergente) { try { Activar $h; Start-Sleep -Milliseconds 250 } catch {} }
+  if (-not $emergente -and [W32]::GetForegroundWindow() -ne $h) { try { Activar $h; Start-Sleep -Milliseconds 250 } catch {} }
   $mon = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+  $estado = Estado-Clic $h
   $bmp = New-Object System.Drawing.Bitmap $mon.Width, $mon.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen($mon.Left, $mon.Top, 0, 0, $bmp.Size)
   $g.Dispose()
+  # Detectar una captura vacía antes de superponer las líneas de la cuadrícula.
+  if ($bmp.Width -lt 90 -or $bmp.Height -lt 64 -or (Foto-Vacia $bmp) -or (Estado-Clic $h) -ne $estado) {
+    $bmp.Dispose()
+    throw "La pantalla está vacía o cambió durante la captura. Vuelve a mirar antes de actuar."
+  }
+  $rcActual = New-Object W32+RECT
+  [W32]::GetWindowRect($h, [ref]$rcActual) | Out-Null
+  $contexto = "Monitor $($mon.Width)x$($mon.Height) en ($($mon.Left),$($mon.Top)), pantallas: $([System.Windows.Forms.Screen]::AllScreens.Count). Coordenadas relativas a la imagen, sin sumar el origen."
+  if ($rcActual.Left -lt ($mon.Left-15) -or $rcActual.Right -gt ($mon.Right+15) -or $rcActual.Top -lt ($mon.Top-15) -or $rcActual.Bottom -gt ($mon.Bottom+15)) {
+    $contexto += " Ventana parcialmente visible. Si el control no se ve, no pulses a ciegas."
+  }
   $k = [Math]::Min(1.0, 1600.0 / [Math]::Max($mon.Width, $mon.Height))
   if ($k -lt 1.0) {
     $peq = New-Object System.Drawing.Bitmap ([int]($mon.Width * $k)), ([int]($mon.Height * $k))
@@ -942,6 +1090,9 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
     $g2.DrawImage($bmp, 0, 0, $peq.Width, $peq.Height)
     $g2.Dispose(); $bmp.Dispose(); $bmp = $peq
   }
+  $controles = @()
+  try { $controles = @(Controles-Visibles $h $mon $k $bmp | Select-Object -First 65) } catch {}
+  if ((Estado-Clic $h) -ne $estado) { $bmp.Dispose(); throw "Cambió la ventana durante la lectura de controles. Vuelve a capturar." }
   # Cuadrícula tenue cada 100 px con su número: ayuda a la IA a calcular bien x e y (programas antiguos sin marcas)
   try {
     $gr = [System.Drawing.Graphics]::FromImage($bmp)
@@ -952,11 +1103,11 @@ function Ver-Pantalla-Completa([IntPtr]$h) {
     for ($gy = 100; $gy -lt $bmp.Height; $gy += 100) { $gr.DrawLine($lapiz, 0, $gy, $bmp.Width, $gy); $gr.DrawString("$gy", $fuente, $pincel, 2, $gy + 2); $gr.DrawString("$gy", $fuente, $pincel, $bmp.Width - 34, $gy + 2) }
     $gr.Dispose(); $lapiz.Dispose(); $fuente.Dispose(); $pincel.Dispose()
   } catch {}
-  $script:Captura = @{ h = $h; x = $mon.Left; y = $mon.Top; k = $k; w = $bmp.Width; al = $bmp.Height; pantalla = $true }
+  $script:Captura = @{ h = $h; x = $mon.Left; y = $mon.Top; k = $k; w = $bmp.Width; al = $bmp.Height; pantalla = $true; estado = $estado; usada = $false }
   $script:Marcas = @{}
   $nombreV = Nombre-Ventana $h
   $img = A-Jpeg $bmp; $bmp.Dispose()
-  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
+  return @{ salida = "Captura de la pantalla donde está «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px), con los menús y avisos abiertos."; contexto = $contexto; controles = $controles; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
 }
 
 # Ver como una persona: espera a que la pantalla se quede quieta, recuerda la anterior
@@ -1029,6 +1180,9 @@ function Ver-Pantalla([bool]$silencioso, [bool]$limpia) {
     $img = A-Jpeg $bmp; $bmp.Dispose()
     return @{ salida = "Captura de «$nombreV» ($($script:Captura.w)×$($script:Captura.al) px)."; imagen = $img; ancho = $script:Captura.w; alto = $script:Captura.al }
   }
+  $controles = @()
+  try { $controles = @(Controles-Visibles $h $mon $k $bmp | Select-Object -First 65) } catch {}
+  if ((Estado-Clic $h) -ne $estado) { $bmp.Dispose(); throw "Cambió la ventana durante la lectura de controles. Vuelve a capturar." }
   # Cuadrícula tenue cada 100 px con números: para lo que no tenga marca
   $gr = [System.Drawing.Graphics]::FromImage($bmp)
   $lapiz = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(60, 255, 0, 160)), 1
@@ -1186,6 +1340,7 @@ while ($true) {
     $o = $linea | ConvertFrom-Json
     $id = $o.id
     $a = $o.args
+    if ($o.accion -in @('clic','doble_clic','clic_posicion','clic_relativo','teclear','escribir','pulsar_tecla')) { Verificar-Identificacion (Objetivo) }
     switch ($o.accion) {
       'listar_ventanas' { $res = @{ salida = (Listar-Ventanas) } }
       'activar_ventana' { $res = @{ salida = (Activar-Ventana $a.id) } }
@@ -1200,6 +1355,7 @@ while ($true) {
       'ver_pantalla'    { if ([bool]$a.limpia) { $h0 = Objetivo; Comprobar-Permisos $h0; if ([W32]::IsIconic($h0)) { [W32]::ShowWindow($h0, 9) | Out-Null; Start-Sleep -Milliseconds 300 }; $res = Ver-Pantalla-Completa $h0 } else { $res = Ver-Pantalla ([bool]$a.silencioso) ([bool]$a.limpia) } }
       'info_punto'      { $res = Info-Punto $a.x $a.y }
       'clic_relativo'   { $res = @{ salida = (Clic-Relativo $a.fx $a.fy ([bool]$a.doble)) } }
+      'mover_puntero'   { $res = @{ salida = (Clic-Posicion $a.x $a.y $false $false $null $true) } }
       'clic_posicion'   { $res = @{ salida = (Clic-Posicion $a.x $a.y ([bool]$a.doble) ([bool]$a.derecho) $a.marca) } }
       'ampliar_zona'    { $res = Ampliar-Zona $a.x1 $a.y1 $a.x2 $a.y2 }
       'teclear'         { $res = @{ salida = (Teclear ([string]$a.texto)) } }

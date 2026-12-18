@@ -43,6 +43,36 @@ function run(argv) {
     return ps[0];
   };
   const alFrente = (p) => { if (seguro(() => p.frontmost(), false)) return; p.frontmost = true; delay(0.2); };
+  // Chrome puede exponer primero la barra del sistema en pantalla completa.
+  const geometria = (p) => {
+    alFrente(p);
+    if (!p.frontmost()) throw new Error("La aplicación no está al frente. Activa la ventana y vuelve a mirar.");
+    const nombre = p.name();
+    const tit = seguro(() => p.windows[0].name(), nombre);
+    const navegador = ["Google Chrome","Brave Browser","Chromium","Microsoft Edge"].includes(nombre);
+    const valida = (an, al) => an >= 90 && al >= 64 && an / al < 7;
+    // La primera ventana AX puede ser la barra flotante del navegador.
+    // La ventana de la pestaña activa es la referencia tanto al mirar como al pulsar.
+    const chrome = navegador && seguro(() => {
+      const w = Application(nombre).windows[0];
+      const b = w.bounds();
+      return {pos:[b.x,b.y],tam:[b.width,b.height],titulo:w.activeTab.title(),
+              minimizada:seguro(() => w.minimized(),false),id:seguro(() => w.id(),null)};
+    },null);
+    if (chrome && chrome.minimizada) throw new Error("Restaura la ventana del navegador antes de continuar.");
+    if (chrome && valida(chrome.tam[0],chrome.tam[1]) && chrome.tam[1]>=180) return chrome;
+    const ventanas = p.windows();
+    for (let i = 0; i < ventanas.length; i++) {
+      const w = ventanas[i];
+      if (seguro(() => w.attributes.byName("AXMinimized").value(), false)) continue;
+      const tam = seguro(() => w.size(), [0,0]);
+      const titulo = seguro(() => w.name(), tit);
+      if (!valida(tam[0], tam[1]) || (navegador && tam[1]<180)) continue;
+      if (chrome && chrome.titulo && !titulo.includes(chrome.titulo)) continue;
+      return { pos: w.position(), tam, titulo };
+    }
+    throw new Error("Solo hay una barra o una ventana minimizada. Restaura la ventana antes de continuar.");
+  };
   const porRuta = (w, ruta) => { let e = w; for (const i of ruta) e = e.uiElements[i]; return e; };
   const pegar = (t) => {
     const app = Application.currentApplication();
@@ -81,6 +111,7 @@ function run(argv) {
     case "activar_pestana": {
       const nav = Application(a.proceso);
       const w = nav.windows[a.wi || 0];
+      if (seguro(() => w.minimized(), false)) w.minimized = false;
       w.activeTabIndex = (a.ti || 0) + 1;
       seguro(() => { w.index = 1; return true; }, false);
       nav.activate();
@@ -198,19 +229,17 @@ function run(argv) {
     }
     case "bounds": {
       const p = proc(a.pid);
-      alFrente(p);
-      const w = p.windows[0];
-      return out({ pos: w.position(), tam: w.size(), titulo: seguro(() => w.name(), p.name()) });
+      return out(geometria(p));
     }
     case "clicxy": {
-      // Clic real en una posición de pantalla (puntos de macOS), para programas sin elementos accesibles
-      const p = proc(a.pid);
-      alFrente(p);
+      const b = geometria(proc(a.pid));
+      if (b.id !== a.ventana.id || b.titulo !== a.ventana.titulo || b.pos.join() !== a.ventana.pos.join() || b.tam.join() !== a.ventana.tam.join()) throw new Error("La ventana cambió. Vuelve a capturar antes de pulsar.");
       ObjC.import("CoreGraphics");
       const pt = $.CGPointMake(a.x, a.y);
       const der = !!a.derecho;
       const tAbajo = der ? 3 : 1, tArriba = der ? 4 : 2, boton = der ? 1 : 0;
       $.CGEventPost(0, $.CGEventCreateMouseEvent($(), 5, pt, boton)); // mover
+      if (a.soloMover) { delay(0.24); return out({}); }
       delay(0.08);
       const veces = a.doble ? 2 : 1;
       for (let i = 1; i <= veces; i++) {
@@ -476,6 +505,7 @@ class EjecutorMac {
         return { salida: `🔍 Zona (${Math.round(x1)}, ${Math.round(y1)})–(${Math.round(x2)}, ${Math.round(y2)}) de la última captura, ampliada a resolución real (imagen adjunta). Para hacer clic usa coordenadas de la captura completa (ver_pantalla), no de esta ampliación.`, imagen };
       }
       case "ver_pantalla": {
+        this.captura = null;
         const pid = await this.asegurarObjetivo();
         let estado = "granted";
         try { estado = require("electron").systemPreferences.getMediaAccessStatus("screen"); } catch {}
@@ -484,13 +514,17 @@ class EjecutorMac {
           try { require("electron").shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"); } catch {}
           return { salida: "Falta el permiso de Grabación de pantalla para ver capturas. Se han abierto los Ajustes: el usuario debe activar DropRAG Desktop (o Electron) en Privacidad y seguridad › Grabación de pantalla y volver a abrir la app. Mientras tanto, sigue con leer_ventana." };
         }
-        const b = await this.jxa({ accion: "bounds", pid });
+        const ventana = await this.jxa({ accion: "bounds", pid });
+        const { regionVisible, firma } = require("./pantallas");
+        const monitores = require("electron").screen.getAllDisplays();
+        const b = regionVisible(ventana, monitores);
         const fichero = require("path").join(require("os").tmpdir(), `droprag-captura-${Date.now()}.jpg`);
         const ejecutar = (cmd, args) => new Promise((ok, ko) => execFile(cmd, args, { timeout: 20000 }, (err) => (err ? ko(err) : ok())));
         // ⏱️ PANTALLA QUIETA: fotos seguidas hasta que dos salen iguales (máx. 1,5 s). Ni se mira antes de que
         // se redibuje (el agente se confundiría) ni se espera de más con pausas fijas.
         const fs0 = require("fs");
         const region = `${b.pos[0]},${b.pos[1]},${b.tam[0]},${b.tam[1]}`;
+        try {
         const t0 = Date.now();
         await new Promise((r) => setTimeout(r, 120));
         let antes = null;
@@ -503,24 +537,34 @@ class EjecutorMac {
         }
         this.ultimaEspera = Date.now() - t0;
         await ejecutar("sips", ["-Z", "1600", fichero]).catch(() => {});
-        // Tamaño real de la imagen para convertir sus coordenadas en puntos de pantalla (clic_posicion)
-        const dims = await new Promise((ok) => execFile("sips", ["-g", "pixelWidth", "-g", "pixelHeight", fichero], (e, so) => ok(String(so || ""))));
-        const w = Number((dims.match(/pixelWidth:\s*(\d+)/) || [])[1]) || b.tam[0];
-        const h = Number((dims.match(/pixelHeight:\s*(\d+)/) || [])[1]) || b.tam[1];
-        this.captura = { pid, x: b.pos[0], y: b.pos[1], tw: b.tam[0], th: b.tam[1], w, h };
-        const fs = require("fs");
-        const imagen = "data:image/jpeg;base64," + fs.readFileSync(fichero).toString("base64");
-        fs.unlink(fichero, () => {});
-        return { salida: `Captura de «${b.titulo}» adjunta a continuación (${w}×${h} px). Si un elemento no tiene [ref], usa clic_posicion con las coordenadas de esta imagen.`, imagen };
+        const bytes = fs0.readFileSync(fichero);
+        const foto = require("electron").nativeImage.createFromBuffer(bytes);
+        const {width:w, height:h} = foto.getSize();
+        if (w < 64 || h < 48 || Math.abs(w*b.tam[1]/(h*b.tam[0])-1) > 0.03)
+          throw new Error("Captura incompleta. Restaura la ventana y vuelve a mirar.");
+        const mini = foto.resize({width:48,height:32}).toBitmap();
+        if (!mini.some((v,i) => i%4 !== 3 && v > 24))
+          throw new Error("Captura negra. Comprueba si la pantalla está bloqueada o falta permiso de grabación.");
+        this.captura = { pid, ventana, firma: firma(monitores), x:b.pos[0], y:b.pos[1], tw:b.tam[0], th:b.tam[1], w,h };
+        const imagen = "data:image/jpeg;base64," + bytes.toString("base64");
+        const contexto = "Monitor " + b.monitor + " de " + monitores.length + ", escala " + b.escala + ", imagen " + w + "x" + h + (b.parcial ? ". Ventana parcialmente visible. No pulses controles fuera de la imagen. Si falta el objetivo pide colocar la ventana en un solo monitor." : ". Ventana completa.");
+        return { salida: "Captura de «" + ventana.titulo + "». " + contexto, imagen, contexto };
+        } finally { fs0.unlink(fichero, () => {}); }
       }
+      case "mover_puntero":
       case "clic_posicion": {
         const pid = await this.asegurarObjetivo();
         const c = this.captura;
         if (!c) throw new Error("Primero mira la ventana con ver_pantalla: las coordenadas son las de esa imagen.");
         if (c.pid !== pid) throw new Error("La ventana de trabajo ha cambiado desde la última captura. Vuelve a llamar a ver_pantalla.");
         const x = Number(a.x), y = Number(a.y);
-        if (!(x >= 0 && y >= 0 && x <= c.w && y <= c.h)) throw new Error(`Coordenadas fuera de la imagen (${c.w}×${c.h}).`);
-        await this.jxa({ accion: "clicxy", pid, x: c.x + (x * c.tw) / c.w, y: c.y + (y * c.th) / c.h, doble: !!a.doble, derecho: !!a.derecho });
+        if (!(x >= 0 && y >= 0 && x < c.w && y < c.h)) throw new Error(`Coordenadas fuera de la imagen (${c.w}×${c.h}).`);
+        if (c.firma !== require("./pantallas").firma(require("electron").screen.getAllDisplays())) {
+          this.captura = null;
+          throw new Error("Ha cambiado la configuración de pantallas. Vuelve a mirar.");
+        }
+        await this.jxa({ accion: "clicxy", soloMover: accion === "mover_puntero", pid, ventana: c.ventana, x: c.x + (x * c.tw) / c.w, y: c.y + (y * c.th) / c.h, doble: !!a.doble, derecho: !!a.derecho });
+        if (accion === "mover_puntero") return {salida:"Cursor movido sin pulsar."};
         return { salida: `${a.derecho ? "Clic derecho" : a.doble ? "Doble clic" : "Clic"} en (${x}, ${y}) de la captura.${await this.seguirFoco()} Mira el resultado con ver_pantalla.` };
       }
       case "teclear": {
