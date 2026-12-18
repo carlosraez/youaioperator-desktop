@@ -8,6 +8,8 @@ const os = require("os");
 const { rutaDeRed } = require("./executor/archivos");
 
 const API = "https://europe-west3-droprag-4cb81.cloudfunctions.net/conta";
+// 🟣 Marthina: el programa de la gestoría. El robot le sube lo que saca de Aplifisa (diarios, libros registro, contactos)
+const MARTHINA = "https://marthina.ai/panel/api/robot/aplifisa";
 // ⏱️ Toda llamada al panel tiene un límite: si no contesta, se sigue (y se reintenta en la siguiente vuelta)
 const fetch = (u, o = {}) => globalThis.fetch(u, { signal: AbortSignal.timeout(/\/calibrar/.test(String(u)) ? 180000 : 45000), ...o });
 const EXT = /\.(pdf|jpe?g|png|webp|xml)$/i;
@@ -150,6 +152,26 @@ function iniciar({ tokenApp, userData, log = console, encolar = null, receta = n
     const H = { Authorization: "Bearer " + tk, "Content-Type": "application/json" };
     const q = `gestoria=${encodeURIComponent(gestoria)}`;
     // 1) Subir las exportaciones que haya dejado el operador. Nombre: «<código> - <nombre> - <contabilidad|fiscal>.xml»
+    // 🟣 Primero a Marthina (si esa gestoría está conectada; si no, no pasa nada)
+    const aMarthina = async (cuerpo) => {
+      const rm = await fetch(MARTHINA + "/subir", { method: "POST", headers: H, body: JSON.stringify({ gestoria, ...cuerpo }) }).catch(() => null);
+      const dm = rm ? await rm.json().catch(() => ({})) : {};
+      if (rm?.ok) log.log?.(`🟣 marthina: ${cuerpo.nombre} → ${dm.msg || `${dm.telefonos ?? 0} teléfonos y ${dm.correos ?? 0} correos`}`);
+      else if (rm && rm.status !== 403) log.warn?.(`🟣 marthina: ${cuerpo.nombre}: ${dm.error || rm.status}`);
+      return !!rm?.ok;
+    };
+    for (const n of fs.readdirSync(dExp).filter((x) => /\.xml$/i.test(x))) {
+      const [codigo0] = n.split(" - ");
+      if (!subidosMarthina.has(n)) { await aMarthina({ codigo: codigo0, nombre: n, base64: fs.readFileSync(path.join(dExp, n)).toString("base64") }); subidosMarthina.add(n); }
+    }
+    // Libros registro (programa Fiscal) y listados de contactos: solo para Marthina. Nombre: «<código> - <nombre> - libros - <lo que sea>.xlsx» o «contactos - <programa>.xlsx|csv»
+    const dMar = path.join(base, "marthina");
+    fs.mkdirSync(path.join(dMar, "enviados"), { recursive: true });
+    for (const n of fs.readdirSync(dMar).filter((x) => /\.(xlsx|xls|csv|xml)$/i.test(x))) {
+      const contactos = /^contactos/i.test(n), [codigo1] = n.split(" - ");
+      const ok = await aMarthina({ tipo: contactos ? "contactos" : "libros", codigo: contactos ? undefined : codigo1, nombre: n, base64: fs.readFileSync(path.join(dMar, n)).toString("base64") });
+      if (ok) fs.renameSync(path.join(dMar, n), path.join(dMar, "enviados", `${new Date().toISOString().slice(0, 10)} ${n}`));
+    }
     for (const n of fs.readdirSync(dExp).filter((x) => /\.xml$/i.test(x))) {
       const [codigo, , prog] = n.replace(/\.xml$/i, "").split(" - ");
       const r = await fetch(`${API}/calibrar`, { method: "POST", headers: H, body: JSON.stringify({ gestoria, codigo, programa: prog || "contabilidad", auto: true, base64: fs.readFileSync(path.join(dExp, n)).toString("base64") }) }).catch(() => null);
@@ -255,6 +277,38 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
       regla: `Aplifisa · importar ${i.nombre}`, motivo: `El panel tiene ${i.asientos || ""} facturas listas para meter`,
     };
   }
+  // 🟣 Lo que pide Marthina. Programa Fiscal (autónomos): sus libros registro en Excel con el formato de Hacienda.
+  const abrirFiscal = (e) => `Mira primero si el programa GESTIÓN FISCAL de Aplifisa ya está abierto (barra verde arriba); si lo está, ábrelo desde la barra de tareas y maximízalo. Si no, ábrelo con el acceso directo «Pcont» del escritorio → icono «Gestión Fiscal» → Iniciar aplicación. Si sale «Ya existe una instancia», pulsa Aceptar y busca la ventana que ya estaba abierta.${e ? ` Elige la empresa con Utilidades › Seleccionar Empresa Activa: código ${e.codigo} (${e.nombre}).` : ""}`;
+  function tareaLibrosFiscal(e, dMar) {
+    const pre = `${e.codigo} - ${limpioNombre(e.nombre)} - libros`;
+    return {
+      instrucciones: `Saca de Aplifisa (programa Gestión Fiscal) los libros registro del ejercicio ${e.anio} del autónomo ${e.codigo} ${e.nombre}, en Excel con el formato de la AEAT.
+1. ${abrirFiscal(e)}
+2. Comprueba en la barra de arriba que pone ${e.codigo} y ${e.nombre}, y el ejercicio ${e.anio} (si no, cámbialo con la lupa de Ejercicio).
+3. Menú «Listados y Libros» › «Libros oficiales IRPF/IVA» (o «Libros oficiales de IVA» si no está). Busca la opción de libros con el FORMATO DE LA AEAT / Excel.
+4. Saca, del 1 de enero al 31 de diciembre de ${e.anio}, el libro de INGRESOS (facturas expedidas) y el de GASTOS (facturas recibidas). Si hay libro de bienes de inversión, sácalo también.
+5. Guárdalos en la carpeta ${dMar} con estos nombres exactos: «${pre} - ingresos.xlsx», «${pre} - gastos.xlsx» (y «${pre} - bienes.xlsx»). Si no deja elegir Excel, PARA y pregunta.
+6. Comprueba con listar_carpeta que están. No cambies nada en Aplifisa.${NO_TOCAR}`,
+      regla: `Aplifisa Fiscal · libros de ${e.nombre}`, motivo: "Marthina no tiene todavía su contabilidad",
+    };
+  }
+  function tareaContactos(prog, dMar) {
+    const nombre = `contactos - ${prog}.xlsx`;
+    return {
+      instrucciones: `Saca de Aplifisa (programa ${prog === "fiscal" ? "Gestión Fiscal" : "Contabilidad"}) la lista de TODAS las empresas y autónomos con su NIF, teléfono, móvil y correo electrónico.
+1. ${prog === "fiscal" ? abrirFiscal(null) : "Abre Aplifisa Contabilidad (acceso directo «Pcont» del escritorio → Contabilidad), o usa la ventana que ya esté abierta."}
+2. Menú «Ficheros» › «Empresas». Busca el listado o la impresión de empresas y elige sacarlo a Excel (o a un archivo CSV/texto si no hay Excel), con todas las empresas y las columnas de NIF, teléfonos y correo.
+3. Guárdalo en la carpeta ${dMar} con el nombre «${nombre}» (o «contactos - ${prog}.csv»).
+4. Comprueba con listar_carpeta que está. No cambies ninguna ficha.${NO_TOCAR}`,
+      regla: `Aplifisa · contactos (${prog})`, motivo: "Marthina no tiene el teléfono ni el correo de los clientes",
+    };
+  }
+  async function tareasMarthina(gestoria) {
+    const tk = await tokenApp().catch(() => null); if (!tk) return [];
+    const r = await fetch(`${MARTHINA}?gestoria=${encodeURIComponent(gestoria)}`, { headers: { Authorization: "Bearer " + tk } }).catch(() => null);
+    if (!r?.ok) return [];
+    return (await r.json().catch(() => ({}))).tareas || [];
+  }
   async function estadoPanel(gestoria, empresa, paso, estado, texto) {
     if (!empresa) return;
     try {
@@ -312,6 +366,7 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
     return l.includes("TODAS") || l.includes(String(codigo || "").trim().toUpperCase());
   }
   const avisadas = new Set();
+  const subidosMarthina = new Set(); // exportaciones ya subidas a Marthina (luego YouAI las mueve a «enviados»)
   async function planificar(gestoria, r) {
     if (!r) return;
     const fuera = (o) => { if (permitida(o.codigo)) return false; const k = `${o.nif}|${o.desde || o.id}`; if (!avisadas.has(k)) { avisadas.add(k); estadoPanel(gestoria, o.nif, "exportar", "error", "El robot todavía no tiene permiso para esta empresa (solo hace la 999 mientras probamos). Pasadla como siempre."); } return true; };
@@ -333,6 +388,20 @@ TRUCO: en cualquier ventana de abrir o guardar archivo, escribe la ruta completa
       if (ocupadoCon((v) => v.tipo === "exportar" && v.codigo === c.codigo && Date.now() - v.desde < 3600e3 && !terminadas.has([...enCurso].find(([, x]) => x === v)?.[0]))) { porConfirmar.push(c); continue; } // espera a la otra exportación
       const t = tareaExportar(gestoria, e, "Comprobar en Aplifisa lo que se acaba de meter");
       poner("conf:" + c.id, { ...t, regla: `Aplifisa · comprobar ${e.nombre}` }, { tipo: "exportar", gestoria, nif, codigo: c.codigo, nombre: e.nombre || c.nombre, archivo: t.archivo });
+    }
+    // 4) Lo que pide Marthina (con el mismo candado: solo empresas permitidas; los listados de contactos, solo con TODAS)
+    const dMar = path.join(os.homedir(), "Documents", "YouAI Aplifisa", "marthina");
+    for (const t of await tareasMarthina(gestoria).catch(() => [])) {
+      if (t.tipo === "contactos") {
+        if (!permitida("__TODAS__") || enCurso.has("ctc:" + t.programa)) continue;
+        poner("ctc:" + t.programa, tareaContactos(t.programa, dMar), { tipo: "contactos", gestoria });
+        continue;
+      }
+      if (!t.codigo || !permitida(t.codigo) || ocupadoCon((v) => v.nif === t.nif)) continue;
+      if (t.tipo === "diario") {
+        const tt = tareaExportar(gestoria, t, "Marthina: ponerla al día", t.anio);
+        poner(`mdi:${t.nif}|${new Date().toISOString().slice(0, 10)}`, tt, { tipo: "exportar", gestoria, nif: t.nif, codigo: t.codigo, nombre: t.nombre, anio: t.anio, archivo: tt.archivo });
+      } else poner(`mlb:${t.nif}|${new Date().toISOString().slice(0, 10)}`, tareaLibrosFiscal(t, dMar), { tipo: "libros", gestoria, nif: t.nif, codigo: t.codigo, nombre: t.nombre });
     }
     // 1) Órdenes nuevas (▶️): exportar, salvo que esa empresa ya tenga algo en marcha
     for (const o of r.ordenes) {
